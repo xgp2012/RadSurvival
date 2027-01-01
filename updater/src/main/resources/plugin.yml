@@ -1,0 +1,20 @@
+name: RadSurvivalUpdater
+version: '${project.version}'
+main: com.ft.radsurvival.updater.UpdaterPlugin
+# 更新器只做文件搬运，故意把下端放得比本体低（1.21）：
+# 这样即使在 1.21.8 上，它也能把本体装好并明确告诉服主「本体需要 1.21.11+」，
+# 而不是让服主对着一个看不到任何东西的 plugins/ 目录猜。
+api-version: '1.21'
+description: 只装这一个 jar；由它把 RadSurvival 本体下载并更新到 plugins/
+author: RadSurvival
+
+commands:
+  radupdate:
+    description: 检查/执行 RadSurvival 本体更新
+    usage: /radupdate <status|check|update>
+    permission: radsurvivalupdater.admin
+
+permissions:
+  radsurvivalupdater.admin:
+    description: 允许使用 /radupdate
+    default: op
