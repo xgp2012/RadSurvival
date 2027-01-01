@@ -2,7 +2,7 @@
 
 > 白天的阳光会杀死你。找阴影，穿盔甲，活得久一点。
 
-Minecraft **Paper 1.21.11** 的辐射生存插件。太阳成了敌人，暴露在露天就会持续受到辐射伤害；
+Minecraft **Paper 1.21.11 至 26.4.1** 的辐射生存插件。太阳成了敌人，暴露在露天就会持续受到辐射伤害；
 晒得越久「腐蚀值」越高，伤害也跟着越来越猛。想活下去只有两条路——**躲进遮蔽**，或者**穿够盔甲**。
 
 ---
@@ -24,11 +24,35 @@ Minecraft **Paper 1.21.11** 的辐射生存插件。太阳成了敌人，暴露�
 
 **[→ 下载最新版本](https://github.com/xgp2012/RadSurvival/releases/latest)**
 
-拿到一个 `RadSurvival-年-月-日-序号.jar` 文件，比如 `RadSurvival-2026-10-25-1.jar`。
+有两个 jar，**按你的习惯二选一**：
+
+| 文件 | 适合谁 | 行为 |
+|---|---|---|
+| `RadSurvival-年-月-日-序号.jar` | 想手动控制版本 / 服务器不能联网 | 本体，装上去就完事，不会自己更新 |
+| `RadSurvivalUpdater.jar` | 绝大多数人（**推荐**） | 更新器，自己把本体下载/更新到 `plugins/` 下 |
+
+> 更新器**不含本体**：它只负责「把最新的本体放到 `plugins/RadSurvival.jar`」。
+> 所以两个 jar **不要一起装**——一起装会有两份本体，Bukkit 只会加载其中一个，反而难排查。
 
 ### 2. 安装
 
-把 jar 丢进服务器的 `plugins/` 目录，重启服务器。就这样——**不需要联网，不需要额外插件**。
+**方案 A：只装更新器（推荐，以后不用再管）**
+
+把 `RadSurvivalUpdater.jar` 丢进 `plugins/`，重启服务器。约 5 秒后它会自己检查并下载本体：
+
+```
+[RadSurvivalUpdater] 已生成默认配置：plugins\RadSurvivalUpdater\config.yml
+[RadSurvivalUpdater] 更新器已启用 · 仓库 xgp2012/RadSurvival · 每 6 小时检查 · 校验和 开启
+[RadSurvivalUpdater] 开始下载 RadSurvival-2026-12-31-1.jar（1.9 MB）
+[RadSurvivalUpdater] 已安装 RadSurvival.jar → 2026-12-31-1（旧文件备份为 RadSurvival.jar.bak）
+[RadSurvivalUpdater] ★ 重启服务器后生效（本插件不热加载插件，这是有意为之）
+```
+
+**再重启一次**，本体就加载了。之后每次开服它都会检查，有新版本就替换文件、提示你重启。
+
+**方案 B：手动装本体**
+
+把 `RadSurvival-年-月-日-序号.jar` 丢进 `plugins/`，重启服务器。**不需要联网，不需要额外插件**。
 
 ### 3. 确认能用
 
@@ -44,13 +68,31 @@ Minecraft **Paper 1.21.11** 的辐射生存插件。太阳成了敌人，暴露�
 > 把 `anti_dust.enabled` 设为 `false` 后，第一行消失、监听器数量变成 5 个，发射器完全退回原版行为。
 
 进游戏后执行 `/rad status`，能出一份当前判定报告就算装好了。
+用更新器的话，还可以执行 `/radupdate status` 看已装版本和上次检查结果。
 
 ### 4. 需要改设置？
 
-打开 `plugins/RadSurvival/config.yml`，改完执行 `/rad reload`。
+本体：打开 `plugins/RadSurvival/config.yml`，改完执行 `/rad reload`。
 
 > 怕改坏？先跑 `/rad reload --dry-run`——它只检查配置合不合法，**不会真的应用**。
 > 就算配置写错了，插件也会保留旧配置继续跑，不会把服务器搞挂。
+
+更新器：打开 `plugins/RadSurvivalUpdater/config.yml`，改完重启（它是纯 key: value，没有嵌套）。
+最常改的两个键：
+
+```yaml
+# 想只在启动时检查一次（不做定时任务）
+check-interval-hours: 0
+# GitHub API 匿名限额是 60 次/小时/IP；共享出口 IP 或想更稳就填一个只读 token
+github-token: ''
+```
+
+> 更新器**不会自己重启服务器**，也**不会热加载**已装的本体——重启由你（或面板）决定。
+> 这是有意的：半夜自动重启会打断玩家，失败时还没人看着。
+>
+> 网络不通（公司/机房拦截 GitHub）时，日志会明确写出失败原因而不是静默跳过；
+> 若本机走了 TLS 拦截代理而报 `PKIX path building failed`，给 JVM 加
+> `-Djavax.net.ssl.trustStoreType=WINDOWS-ROOT`（Windows）或把代理根证书导入信任库即可。
 
 ---
 
@@ -185,6 +227,15 @@ Minecraft **Paper 1.21.11** 的辐射生存插件。太阳成了敌人，暴露�
 | `/rad dust give <档位> [玩家]` | 直接发一瓶药（调试/活动用） |
 | `/rad dust help` | 查看制药台怎么搭 |
 
+更新器（RadSurvivalUpdater）自带的命令：
+
+| 命令 | 作用 |
+|---|---|
+| `/radupdate status` | 看已装本体版本与上次检查结果 |
+| `/radupdate check` | 联网检查（只读，不下载） |
+| `/radupdate update` | 联网检查并下载安装（重启后生效） |
+| `/radupdate help` | 列出这几个子命令（不带参数时等同 `status`） |
+
 完整的别名、权限节点见 [命令与权限全表](ADVANCED.md#4-命令与权限全表)。
 
 ---
@@ -197,6 +248,7 @@ Minecraft **Paper 1.21.11** 的辐射生存插件。太阳成了敌人，暴露�
 | `radsurvival.exempt` | 无 | **完全豁免辐射**（不掉血也不累积腐蚀） |
 | `radsurvival.admin` | OP | 腐蚀条管理命令 |
 | `radsurvival.reload` | OP | `/rad reload` |
+| `radsurvivalupdater.admin` | OP | 更新器命令（`/radupdate`） |
 
 想让某个玩家或某个世界不受影响？
 
@@ -274,17 +326,20 @@ Windows 控制台是 GBK 编码，插件输出 UTF-8。这只影响控制台显�
 
 | 项 | 值 |
 |---|---|
-| 平台 | Paper 1.21.11（`api-version: 1.21`）；Leaf/Purpur 为 Paper 分支，理论可用但未实测 |
+| 平台 | Paper **1.21.11 – 26.4.1**（`api-version: 1.21.11`，同一个 jar 通吃）；Leaf/Purpur 为 Paper 分支，理论可用但未实测 |
 | 不支持 | **Spigot**、**Folia**——插件会识别并主动拒绝加载并说明原因（不会静默不工作） |
-| Java | 21（构建与运行**都须 JDK 21**） |
-| 依赖 | 无（ProtocolLib / PlaceholderAPI 可选） |
-| 大小 | 约 1.8 MB（自包含，内嵌库已重定位） |
+| Java | 21 起（1.21.11 服可用 JDK 21；26.x 服因服务端自身要求需 JDK 25，插件字节码仍是 21） |
+| 依赖 | 无（ProtocolLib / PlaceholderAPI 可选；已适配 AuthMe/nLogin 等登录插件与 QuickShop/ChestShop 等箱子商店） |
+| 大小 | 约 1.9 MB（自包含，内嵌库已重定位） |
 | NMS | 不使用 |
-| 测试 | 333 条自动化测试 |
+| 测试 | 主工程 408 条 + 更新器 41 条自动化测试 |
+| 更新器 | `RadSurvivalUpdater.jar`（约 370 KB，独立插件；自包含 Gson，不依赖本体） |
 
 每次推送到主分支都会自动构建并跑完整测试，发布前还有门禁——测试数量异常会直接中止发布，
 避免坏包流出去。构建产物命名格式是 `RadSurvival-<年>-<月>-<日>-<当天第几次构建>.jar`，
-每次发布附带 `.sha256` 校验文件，细节见 [下载与自动发行](ADVANCED.md#1-下载与自动发行)。
+每次发布附带 `.sha256` 校验文件；同一次发布里还会带一个固定文件名的
+`RadSurvivalUpdater.jar`（更新器用固定名，因为服主只需要认识这一个名字），
+细节见 [下载与自动发行](ADVANCED.md#1-下载与自动发行)。
 
 ---
 

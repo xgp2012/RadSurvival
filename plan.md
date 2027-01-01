@@ -1,7 +1,9 @@
 # RadSurvival —— 辐射生存 Paper 插件设计计划
 
-> 目标平台：Paper **1.21.11**（`io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT`），Java **21**
-> ✅ 已核实（fill.papermc.io/v3，2026-10）：Paper 1.21.11 真实存在（build 34~132），最低 Java 21；该版本 Paper 已停止维护 → **API 已冻结，无漂移风险**，锁定 build 132 部署即可。注意后续 MC 已进入 26.x 新版本命名，未来升级需重验 `api-version` 写法（不在本期）。
+> 目标平台：Paper **1.21.11 – 26.4.1**（编译基线 `io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT`），Java **21**
+> ✅ 已核实（fill.papermc.io/v3，2026-10 与 2026-12）：1.21.11 存在（build 34~132，最低 Java 21，已停更、API 冻结）；
+> 26.x 为日历版本号（26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1），**最低 Java 25**、类文件 v69。
+> v1.7 起用 `-Platest-api`（26.4.1 + JDK 25）做**前向编译守卫**，发布产物仍按 1.21.11 基线 + `--release 21` 编译。
 > 交付物：单插件 jar，无 NMS 依赖（纯 Bukkit/Paper API 可实现），配置驱动，预留扩展 API
 
 ---
@@ -330,4 +332,38 @@ DEVELOPMENT §10.8；跨分支实测结论见 ACCEPTANCE §M，操作手册见 [
 配置键全部未变；测试 332 → 333，详见 CHANGELOG v1.4.1 与 DEVELOPMENT §10.9。
 
 > **本次变更的定位**：它修正的是**结构形状**这一条设计口径，不涉及 §1.2 时间系数、
-> §1.3 伤害公式前提、§1.6 生存预算表等任何数值结论——那些章节无需重导。
+> §1.3 伤害公式前提、 §1.6 生存预算表等任何数值结论——那些章节无需重导。
+
+**2026-12-30 增量（v1.6）**：版本支持区间上移到 **1.21.11 – 26.3**，并新增三类流行插件兼容。
+
+- **版本**：`api-version: '1.21.11'`（下限，服务端执行）+ 编译基线同步 + 新增 `-Platest-api`
+  前向编译守卫（26.4.1 的 API、JDK 25）。26.x 是日历版本号，比较必须数字三段。
+  **`api-version` 无法表达上限**，故 26.4.1 之上只告警不拒绝——拒绝会把「26.5 只是加个字段」
+  变成完全不可用，而真删接口会以 `NoSuchMethodError` 明确报错。
+- **登录插件**（AuthMe / nLogin / LibreLogin …）：玩家在「输密码」界面期间冻结结算。
+  双判据 = AuthMe v3 API 探测（nLogin 也实现同一组接口）+ 时间宽限兜底；
+  `max-pending-seconds` 防「探测永久为 false → 永久免疫」。
+- **箱子商店**（QuickShop-Hikari / ChestShop …）：制药台是发射器，商店也可挂在发射器上。
+  只有「装了商店插件 + 容器挂牌」才让出容器的物品流动限制，合成本身不受影响。
+- **PAPI**：新增 `stage` / `login_pending` / `immune`，修正 `params` 的 null 处理，补真实单测。
+- 玩法数值、判定口径、既有配置键全部未变（新增 `login_gate.*` 与
+  `anti_dust.skip-shop-containers`，均有默认值）。测试 333 → 406，详见 CHANGELOG v1.6
+  与 ACCEPTANCE §O。
+
+**2026-12-31 增量（v1.7）**：上端升到 **26.4.1**，并新增**更新器**子系统。
+
+- **版本**：`MAX = 26.4.1`。`26.4`（build 71）与 `26.4.1`（build 94）是**两条并行发布线**，
+  所以取 `26.4.1` 而不是 `26.4`——否则 26.4.1 会被判成「超出 26.4 线」。
+  两个端点都做了真机冒烟（均 `Status: OK`）。前向编译守卫同步升到 `26.4.1.build.94-beta`。
+- **26.4 的真实破坏性变更**：`Consumable.Builder#sound(...)` 的**参数类型**从
+  `net.kyori.adventure.key.Key` 换成 `org.bukkit.Sound`（方法名不变）。
+  同一份源码无法同时编译两端，故改为**签名探针 + 反射**，两条都不成立时警告一次并降级为
+  原版默认音效（药水功能不受影响）。`tools/probe-consumable-sound.java` 提供离线证据。
+- **更新器**（独立插件 `RadSurvivalUpdater.jar`，独立 Maven 工程 `updater/`）：
+  服主只装它，本体由它自己下载/更新到 `plugins/RadSurvival.jar`。
+  设计取舍已固定：**不热加载**（Bukkit 不支持 + Paper 重写装载管线）、**不自动重启**
+  （重启是服主的决定）、只认配置里那一个仓库、SHA-256 + jar 身份双验证、
+  原子替换 + `.bak` 回滚、版本只比数值（防「静默不工作」）。详见 ADVANCED §12.4。
+- 玩法数值、判定口径、本体既有配置键**全部未变**。测试 406 → 408（主工程）+ 41（更新器），
+  详见 CHANGELOG v1.7 与 ACCEPTANCE §P。
+

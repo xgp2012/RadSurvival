@@ -6,6 +6,9 @@
 >
 > **适用场景**：改了 `core/ServerBrand`、动了 `plugin.yml` 的平台声明、
 > 想给某个 Paper 分支加「支持」声明、或者怀疑某个分支上有加载期问题。
+>
+> **当前支持区间：Paper `1.21.11 – 26.4.1`**（下端编译、上端做前向编译检查；
+> 逐分支的实测状态见 [ADVANCED.md](ADVANCED.md) §12.1，本文件负责**怎么验**）。
 
 ---
 
@@ -45,6 +48,9 @@
 | leaf | 25571 | 25771 |
 | purpur | 25572 | 25772 |
 | folia | 25573 | 25773 |
+| paper263 | 25575 | 25775 |
+| paper2641 | 25576 | 25776 |
+| paper264 | 25577 | 25777 |
 
 > 与 `test-server/`（25565 / 25764）错开，两套可以同时跑。
 
@@ -58,9 +64,19 @@
 | leaf | `leaf-1.21.11-179.jar` | [GitHub Releases](https://github.com/Winds-Studio/Leaf)（`ver-1.21.11`） |
 | purpur | `purpur-1.21.11-2568.jar` | [purpurmc.org](https://api.purpurmc.org/v2/purpur/1.21.11) —— **注意下载源可能不可达** |
 | folia | `folia-1.21.11-14.jar` | [PaperMC fill v3](https://fill.papermc.io/v3/projects/folia) |
+| paper263 | `paper-26.3-259.jar` | [PaperMC fill v3](https://fill.papermc.io/v3/projects/paper)（`26.3` 为日历版本号） |
+| paper264 | `paper-26.4-71.jar` | 同上（26.4 线，构建 71，当时为 ALPHA） |
+| paper2641 | `paper-26.4.1-94.jar` | 同上（26.4.1 线，构建 94，BETA） |
 
 > Paper 132 的 SHA-256 应为
 > `5ffef465eeeb5f2a3c23a24419d97c51afd7dbb4923ff42df9a3f58bba1ccfba`，可用来核对。
+>
+> **`paper263`/`paper264`/`paper2641` 必须用 JDK 25 跑**（26.x 服务端自身是 class 文件 v69），
+> 脚本里由 `$javaMap` 按服务端切换 JDK，不用你手动改 `JAVA_HOME`；
+> `paper`/`leaf`/`purpur`/`folia` 仍是 JDK 21。插件产物本身永远是 Java 21 字节码，两者不冲突。
+>
+> `26.4` 与 `26.4.1` 是**两条并行的发布线**（不是「26.4 的所有构建」），所以两个目录都留着：
+> 26.4 line 停在 build 71，26.4.1 line 从 build 94 起。插件对上端只认数值比较，两者都在区间内。
 
 ### 2.2 运行
 
@@ -74,8 +90,11 @@ cd test-servers
 $sb = [scriptblock]::Create((Get-Content .\run-smoke.ps1 -Raw -Encoding utf8))
 & $sb -Server paper -root "D:\code\FT\test-servers"      # 单跑
 & $sb -Server paper,leaf,folia -root "D:\code\FT\test-servers"   # 多个
-& $sb -Server all -root "D:\code\FT\test-servers"                # 全部
+& $sb -Server all -root "D:\code\FT\test-servers"                # 全部（含 paper263/paper264/paper2641）
 ```
+
+> 注意：`run-smoke.ps1` 含中文注释，**Windows PowerShell 5.1 必须能识别为 UTF-8**（文件带 BOM）。
+> 若直接把文件改成无 BOM 的 UTF-8，5.1 会按 ANSI 读，报一堆「Unexpected token」解析错误。
 
 ### 2.3 读结果
 
@@ -175,7 +194,24 @@ $sb = [scriptblock]::Create((Get-Content .\run-smoke.ps1 -Raw -Encoding utf8))
 
 ---
 
-## 5. 新增一个分支支持声明时
+## 5. 更新器在 26.x 服务端上的位置
+
+更新器（`RadSurvivalUpdater.jar`）是**独立插件**，与本体分开加载、分开判平台：
+
+| 项 | 说明 |
+|---|---|
+| `api-version` | `'1.21'`——**故意比本体的 `1.21.11` 更低**，这样在更老的服务端上它也能加载，然后由它自己把「本体要求 1.21.11」这个理由讲清楚，而不是静默不工作 |
+| 服务端下限检查 | 启用时比较 `Bukkit.getMinecraftVersion()` 与 `1.21.11`，低则**打印中文告警并继续**（本体装得上，只是加载不了） |
+| JDK 要求 | 跟随服务端：1.21.11 服用 JDK 21、26.x 服用 JDK 25。更新器字节码是 Java 21，两边都能跑 |
+| 已验证组合 | 只在 **Paper 1.21.11-132 + JDK 21** 上做了完整端到端（`plugins/` 只有更新器 → 自动下载 → 落地 → 重启后本体加载 → 二次启动幂等）。**26.x 服务端上未单独实测** |
+
+> 26.x 上的差异面只有两处：`Bukkit.getMinecraftVersion()` 的返回值，以及文件 IO。
+> 但按 §1 的口径（防御性代码必须真机验证），**没跑过就是未验证**——要写「已验证 26.x」请先补跑并把结论记进
+> [ACCEPTANCE.md](ACCEPTANCE.md) §P。
+
+---
+
+## 6. 新增一个分支支持声明时
 
 按 plan.md §7.5 的口径，一个 profile 就是一次「支持矩阵声明」。请依次完成：
 
@@ -191,7 +227,7 @@ $sb = [scriptblock]::Create((Get-Content .\run-smoke.ps1 -Raw -Encoding utf8))
 
 ---
 
-## 6. 相关文档
+## 7. 相关文档
 
 | 想知道 | 看 |
 |---|---|

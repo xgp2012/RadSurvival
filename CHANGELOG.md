@@ -10,6 +10,143 @@
 
 ## [未发布]
 
+### v1.7.0 — 上端升到 26.4.1 + 更新器（待发版）
+
+#### 新增：一个 jar 支持到 26.4.1
+
+- **支持区间上端从 `26.3` 升到 `26.4.1`**：`ServerVersionSupport.MAX` 改为 `26.4.1`。
+  26.4（build 71）与 26.4.1（build 94）是**两条并行发布线**，两个端点都做了真机冒烟，
+  均 `Status: OK`、日志打印 `版本 · 服务端 26.4.x · 支持区间 1.21.11–26.4.1 · 已验证区间内`。
+- **前向兼容编译守卫的目标从 `26.3.build.277-stable` 升到 `26.4.1.build.94-beta`**（JDK 25）。
+- **超过 26.4.1 仍然只告警、不拒绝**（`api-version` 无法表达上限，一刀切拒绝会让
+  「26.5 只是加了个字段」变成完全不可用，而告警 + 真实异常更能定位问题）。
+
+#### 修复：26.4 把 `Consumable#sound(...)` 的参数类型换了
+
+- `Consumable.Builder#sound(...)` 在 1.21.11 / 26.3 上是 `sound(net.kyori.adventure.key.Key)`，
+  26.4 起变成 `sound(org.bukkit.Sound)`。**方法名不变、参数类型改变**，同一份源码无法同时
+  编译两端（26.4 前向编译直接报 `incompatible types: Key cannot be converted to Sound`）。
+- 处理方式：`DustItemFactory` 改为**签名探针 + 反射**——先试 `sound(Key)`，再试 `sound(Sound)`，
+  两条都不成立时**只警告一次**并降级为原版默认音效（药水功能完全不受影响）。
+  `Sound.valueOf(String)` 这个静态查表方法两端都存在，所以只有调用点需要反射。
+- 新增 `tools/probe-consumable-sound.java`：离线打印任意 paper-api 里真实存在的
+  `sound(...)` 签名与分支判定，三个版本（1.21.11 / 26.3 / 26.4.1）均 `RESULT OK`。
+
+#### 新增：更新器 `RadSurvivalUpdater.jar`（独立插件）
+
+服主**只需要装这一个 jar**，本体不用手动下载、不用手动替换。
+
+- **只搬运文件，不热加载、不自动重启**。Bukkit 不支持运行期加载插件，Paper 1.20.5+ 还重写了
+  插件装载管线并缓存 `.paper-remapped/`。装完明确打印「★ 重启服务器后生效」。
+- **发布流程**：启动后 5 秒查一次 GitHub 最新发布，之后每 `check-interval-hours`（默认 6h）一次；
+  带 ETag 做条件请求，没新版本时几乎不消耗 API 配额（匿名限额 60 次/小时/IP）。
+- **两道防线**：SHA-256 校验（防传输损坏）+ jar 内 `plugin.yml` 的 `name`/`version` 校验
+  （防指错仓库、防镜像缓存错位）。任何一步失败都**不动现有 jar**。
+- **原子替换**：下载到 `plugins/.updater-tmp/*.part`，校验通过后 `ATOMIC_MOVE` 覆盖，
+  旧文件留 `.bak` 可回滚。
+- **版本只比数值**：`2026-12-31-10` 必须大于 `2026-12-31-3`。按字符串比会「永远认为已是最新」，
+  表现为**静默不工作**——这类故障最难查，所以 `ReleaseVersion` 单独有 7 条测试。
+- **配置是扁平 `key: value`**，故意不引 YAML 库（少一个 shade 依赖，解析器可 100% 单测）；
+  写错会在启动日志里逐条指出并回退默认值；`target-jar` 拒绝 `/`、`\`、`..`（防目录穿越）。
+- **命令**：`/radupdate status|check|update`，权限 `radsurvivalupdater.admin`（默认 OP）。
+- 单独一个 Maven 工程 `updater/`，**不并进根聚合**：根工程仍是单模块，
+  `mvn -B clean package` 的行为与产物完全不变。
+
+#### 变更：发布里现在有两个 jar
+
+| 文件 | 用途 |
+|---|---|
+| `RadSurvival-<年>-<月>-<日>-<序号>.jar` | 本体，按日期版本化（手动安装用） |
+| `RadSurvivalUpdater.jar` | 更新器，固定文件名（推荐安装用） |
+
+两者**不要同时装**：同时装会出现两份本体，Bukkit 加载哪个不保证。
+
+#### 测试
+
+- 主工程：**408 条**（原 406 条，新增 26.4／26.4.1 两个端点用例），全绿、无跳过。
+- 更新器：**41 条**（版本比较、配置解析、资产选择、校验和、jar 身份、安装/回滚、
+  「已是最新」判定、304 缺 jar 的补装路径），全绿、无跳过。
+- 两条编译路径都绿：基线 `1.21.11`（JDK 21）+ 前向 `26.4.1`（JDK 25）。
+
+#### 真机验收
+
+- Paper 26.4.1-94（JDK 25）：`Status: OK`，`版本 · 服务端 26.4.1 · 支持区间 1.21.11–26.4.1`。
+- Paper 26.4-71（JDK 25）：`Status: OK`，`版本 · 服务端 26.4 · 支持区间 1.21.11–26.4.1`。
+- 更新器端到端：全新服务端 `plugins/` 里**只有** `RadSurvivalUpdater.jar` →
+  自动下载 `RadSurvival-2026-11-23-1.jar` → 落地 `plugins/RadSurvival.jar`（1,889,173 字节）→
+  重启后本体正常加载（7 监听器）→ 二次启动认「本体已是最新」，**不重复下载**。
+- 未做：26.4／26.4.1 上的**物品创建**端到端（需在线玩家，RCON 无法构造）；
+  更新器在 26.x 服务端与被墙网络下的行为。详见 [ACCEPTANCE.md](ACCEPTANCE.md) §P。
+
+#### 升级注意
+
+- **手动装本体的人**：直接换成新的 `RadSurvival-*.jar` 即可，无配置键变更。
+- **新装的人**：建议只装 `RadSurvivalUpdater.jar`（见 [README](README.md) 快速开始）。
+- 旧配置**完全兼容**，没有删除或重命名任何配置键。
+
+### v1.6.0 — 支持区间 1.21.11–26.3 + 流行插件兼容（待发版）
+
+#### 新增：一个 jar 支持 1.21.11 到 26.3
+
+- **支持区间从 `1.21.8–26.3` 上移到 `1.21.11–26.3`**：`plugin.yml` 的 `api-version` 改为
+  `1.21.11`，`ServerVersionSupport` 的 `MIN` 同步。
+- **新增前向兼容编译守卫**：Maven profile `-Platest-api` 用 26.3 的 paper-api（JDK 25）
+  再编译一遍，构建期就能发现「26.x 删掉了哪个接口」。发布产物**仍然**按 1.21.11 基线 +
+  `--release 21` 编译——两个方向都要绿。
+- **26.x 是日历版本号**（26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3），与 `1.21.x` 不是同一套编号，
+  比较必须是数字三段。`core/MinecraftVersion` 承担这件事（36 条单测，含 `26.10 > 26.9`）。
+- **超过 26.3 只告警、不拒绝**：`api-version` 无法表达上限，一刀切拒绝会让「26.4 只是加了个
+  字段」变成完全不可用；真删了方法会以 `NoSuchMethodError` 明确报错。
+
+#### 新增：登录插件兼容（AuthMe / nLogin / LibreLogin …）
+
+- **问题**：玩家停在「输入密码」界面时，登录插件锁住的是移动与交互，**不会**暂停其它插件的
+  主循环——本插件照常结算日晒，玩家一边打字一边掉血，死亡提示看起来完全是本插件的锅。
+- **解法**（`compat/LoginGate` + 配置节 `login_gate`）：API 探测（精确，覆盖 AuthMe 与
+  nLogin 的 AuthMe-API 兼容层）+ 时间宽限（兜底，覆盖无公开 API 的登录插件）。
+- 冻结期间整轮跳过：不掉血、不累积腐蚀，内部记为 `RoundResult.SKIPPED_LOGIN_PENDING`。
+- `max-pending-seconds` 上限的作用：防止「探测永久为 false」把某个玩家变成**永久免疫**。
+- 名单里一个登录插件都没装 → 整段旁路，原版手感不变。
+- **关键实现细节**：Bukkit 插件类加载器互不可见，读别人的类必须用
+  `plugin.getClass().getClassLoader()`。写错的后果是整段兼容代码「静默不生效」，
+  已用隔离类加载器测试钉住正反两面。
+
+#### 新增：箱子商店兼容（QuickShop-Hikari / ChestShop …）
+
+- **问题**：制药台是发射器，而商店可以挂在发射器上；两者的容器限制会互相打架，
+  表现为「商店突然不能用了」。
+- **解法**（`compat/ShopGuard` + 配置键 `anti_dust.skip-shop-containers`，默认 `true`）：
+  同时满足「装了商店插件」与「容器挂牌」才让出容器限制；让出的只是物品流动，
+  **合成本身不受影响**。
+
+#### 新增：PlaceholderAPI 加固
+
+- 新占位符：`%radsurvival_stage%`（none/warn/danger）、`%radsurvival_login_pending%`、
+  `%radsurvival_immune%`（`dust` 的别名）。
+- `onRequest` 对 `params` 为 null/空白返回 `null`（PAPI 语义）而不是抛 NPE；
+  `getRequiredPlugin()` 返回 `null`，插件改名也不影响注册。
+- 新增真实单元测试（PAPI 是 `provided`，本就在测试类路径上）。
+
+#### 修复
+
+- `RadiationExposureEvent#getSize()` 恢复 `@Override`（1.21.11 接口已有该方法；
+  1.21.8 没有，这也是基线从 1.21.8 上移到 1.21.11 的直接原因之一）。
+- `RadiationExposureEvent#getPrimitiveStorageType(Key)` 保持无 `@Override`：
+  该方法只在 26.3 侧是抽象方法，在基线上标注会编译失败（javadoc 已写明原因）。
+
+#### 测试
+
+- 333 → **406** 条。新增：`MinecraftVersionTest`、`LoginGateTest`、
+  `AuthMeBackendTest`（含隔离类加载器正反断言）、`ShopGuardTest`、
+  `RadSurvivalExpansionTest`、`LoginGateSettlementMockBukkitTest`、`ShopCompatMockBukkitTest`。
+
+#### 实机验证
+
+- Paper 1.21.11-132（JDK 21）：`版本 · 服务端 1.21.11 · 支持区间 1.21.11–26.3 · 已验证区间内`。
+- Paper 26.3-259（JDK 25）：`版本 · 服务端 26.3`，`Done`、7 监听器、`/rad status` 正常。
+- 装入桩 AuthMe 后：`登录宽限 · 已检测到 AuthMe · 探测 AuthMe · 宽限 20s · 上限 300s`，
+  `/rad status` 的 `login-gate` 行同步显示——证明类加载器反射链在真服上确实命中。
+
 ### v1.4.1 — 制药台结构改为竖列三格（待发版）
 
 #### 变更

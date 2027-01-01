@@ -23,6 +23,9 @@
 11. [MockBukkit 测试接线结论](#11-mockbukkit-测试接线结论)
 12. [已知限制与排错](#12-已知限制与排错)
     - [12.1 服务端支持范围（v1.4 新增）](#121-服务端支持范围v14-新增)
+    - [12.2 版本区间是怎么来的（v1.7）](#122-版本区间是怎么来的v17)
+    - [12.3 流行插件兼容（v1.6）](#123-流行插件兼容v16)
+    - [12.4 更新器（v1.7 新增）](#124-更新器v17-新增)
 13. [里程碑状态](#13-里程碑状态)
 
 > **换服务端遇到问题？** 先看 [PLATFORMS.md](PLATFORMS.md)：那里有各分支的
@@ -60,6 +63,16 @@
   产物（`gh release upload --clobber`），不会失败、也不会产生第二个发布。序号统计若因 API
   抖动失败会告警并回退「当天第 1 次」，由幂等发布兜住。
 
+**每次发布有两个 jar（v1.7 起）**：
+
+| 文件 | 是什么 | 装哪个 |
+|---|---|---|
+| `RadSurvival-<年>-<月>-<日>-<序号>.jar` | 本体，按日期版本化 | 想手动控制版本时装它 |
+| `RadSurvivalUpdater.jar` | 更新器（固定文件名，不随日期变化） | **推荐**：装它，本体由它自己下载/更新 |
+
+> 两者**不要同时装**：更新器把本体固定写到 `plugins/RadSurvival.jar`，同时装手动版会出现
+> 两份本体，Bukkit 只加载其中一个且顺序不保证。更新器细节见 §12.4。
+
 工作流定义见 [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)。
 触发：push/PR 到 `main`（PR 只构建不发布）+ `workflow_dispatch` 手动。
 
@@ -86,7 +99,7 @@ mvn -e -B clean package -Drevision=2026-10-25-3    # 让 plugin.yml 版本号带
 mvn -o -B clean package                            # 离线构建（依赖已缓存时）
 ```
 
-产物：`target/RadSurvival.jar`（默认约 1.8 MB fat jar；Caffeine/Configurate/Geantyref/Kyori-Option
+产物：`target/RadSurvival.jar`（默认约 1.9 MB fat jar；Caffeine/Configurate/Geantyref/Kyori-Option
 已重定位到 `com.ft.radsurvival.lib.*` 内嵌）。
 
 > **通道选择（plan.md §5.1 / §6）**：`libraries:` 运行期下载在实机环境曾因 Paper 使用的
@@ -95,7 +108,7 @@ mvn -o -B clean package                            # 离线构建（依赖已缓
 > `-Plibraries-channel` 产 thin jar（111 KB），两者 plugin.yml 由构建 profile 自动切换。
 
 > **构建环境提示**：远程仓库偶发 socket 挂起（与代码无关，与 ProtocolLib/PAPI 同源问题）。
-> 依赖已齐时用 `mvn -o -B clean package` 离线构建（333 条测试离线全绿）。
+> 依赖已齐时用 `mvn -o -B clean package` 离线构建（408 条测试离线全绿）。
 
 > **依赖仓库实况（2026-10-18 实测）**：extendedclip→PAPI 2.12.3 pom/jar 可拉（极慢，~5–13KB/s）；
 > dmulloy2→ProtocolLib 5.3.0 pom/元数据可拉但 jar 通道挂死——本地 `.m2` 已用**官方 GitHub Release
@@ -104,11 +117,11 @@ mvn -o -B clean package                            # 离线构建（依赖已缓
 
 ### 2.3 测试
 
-当前测试规模：**333 条全绿**（M1 校验 20 + M2a 纯内核 61 + M2b MockBukkit 集成 48 +
+当前测试规模：**主工程 408 条全绿 + 更新器 41 条全绿**（M1 校验 20 + M2a 纯内核 61 + M2b MockBukkit 集成 48 +
 M3 反馈层 38 + M4 判定链路强化 3 + 露天判定异步化 3 + 命令层优化 4 + v1.1 判定链路加固 11 +
 v1.2 抗尘埃药与护甲削弱 43 + v1.3 露天判定稳定性 3 + **v1.3.1 全量缺陷排查 42** +
 **v1.3.2 负 Y 露天判定 5** + **v1.4.0 品牌识别与防御 14 + 隔离类加载 3** +
-**v1.4.1 制药台结构简化 1**；
+**v1.4.1 制药台结构简化 1** + **v1.6 版本区间与插件兼容 73** + **v1.7 上端 26.4/26.4.1 2**；
 `com.ft.radsurvival.mockbukkit` 与 `com.ft.radsurvival.listener` 包），无跳过项。
 
 > ⚠️ **跑测试必须用 JDK 21**。若系统默认 JDK 是 25，`mockbukkit` 包的 127 条用例会全体报
@@ -119,13 +132,15 @@ v1.2 抗尘埃药与护甲削弱 43 + v1.3 露天判定稳定性 3 + **v1.3.1 �
 
 | 包 | 条数 |
 |---|---|
-| `mockbukkit`（集成，走生产代码路径） | 142 |
-| `core`（纯内核） | 99 |
+| `mockbukkit`（集成，走生产代码路径） | 148 |
+| `core`（纯内核，含 v1.6 版本比较） | 135 |
 | `config`（纯 Java 校验） | 60 |
+| `compat`（v1.6 登录/商店兼容） | 22 |
 | `command`（渲染与路由） | 13 |
 | `feedback`（纯字符串渲染） | 11 |
+| `placeholder`（v1.6 PAPI 扩展） | 9 |
 | `listener`（伤害通道归因） | 8 |
-| **合计** | **333** |
+| **合计** | **406** |
 
 v1.3 新增（露天判定稳定性，均做过反向验证）：
 
@@ -436,13 +451,21 @@ tick-interval（≥20 全局任务）
 
 | 占位符 | 含义 |
 |---|---|
-| `%radsurvival_exposure%` | 当前是否露天 |
+| `%radsurvival_exposure%` | 当前是否露天（`1`/`0`） |
 | `%radsurvival_reduction%` | 盔甲减免率（v1.2 上限 0.72） |
 | `%radsurvival_timemul%` | 当前 timeFactor |
 | `%radsurvival_corrosion%` | 腐蚀值 |
 | `%radsurvival_dust%` | 抗尘埃药免疫剩余秒数（v1.2；未免疫为 `0`） |
+| `%radsurvival_immune%` | **v1.6** `dust` 的别名（两者同值，给习惯这个写法的计分板配置） |
+| `%radsurvival_stage%` | **v1.6** 腐蚀阶段：`none` / `warn` / `danger`（阈值取自配置，与 HUD 同口径） |
+| `%radsurvival_login_pending%` | **v1.6** 该玩家是否仍在登录宽限中（`1`/`0`），见 §12.3 |
 
 未安装 PAPI 时 `PlaceholderBridge` 完全不加载扩展类（零报错）。reload 会先卸旧再注册。
+
+v1.6 加固：`onRequest` 对 `params` 为 null/空白返回 `null`（PAPI 语义 = 不响应），不再抛 NPE；
+`getRequiredPlugin()` 返回 `null`（不声明宿主依赖，插件改名/换 fork 也不会静默失效）。
+扩展现在有真实单元测试（`RadSurvivalExpansionTest`）——PAPI 是 `provided` 依赖，本就位于测试
+类路径上，无需额外引入。
 
 `RadSurvivalApi` 在 v1.2 新增两个方法（只加不改，二进制兼容）：
 
@@ -603,10 +626,15 @@ tick-interval（≥20 全局任务）
 
 | 分支 | 状态 | 依据 |
 |---|---|---|
-| **Paper 1.21.11** | ✅ 已实测（132） | M4/§G–§L 全部验收在此完成；v1.4 冒烟复测通过 |
+| **Paper 1.21.11** | ✅ 已实测（132） | M4/§G–§L 全部验收在此完成；v1.4 冒烟复测通过；**v1.6/v1.7 复测通过**（`版本 · 服务端 1.21.11 · 支持区间 1.21.11–26.4.1`） |
+| **Paper 26.3** | ✅ 已实测（259） | v1.6 新增上端：JDK 25 启动，`Done`、7 监听器、`版本 · 服务端 26.3`、`/rad status` 正常 |
+| **Paper 26.4** | ✅ 已实测（71，ALPHA） | v1.7：`版本 · 服务端 26.4 · 支持区间 1.21.11–26.4.1 · 已验证区间内`，冒烟 `Status: OK` |
+| **Paper 26.4.1** | ✅ 已实测（94，BETA） | v1.7 新上端，冒烟 `Status: OK`，`/rad status` 正常；见 ACCEPTANCE §P |
 | **Leaf 1.21.11** | ✅ 已实测可加载（179） | v1.4 冒烟：正常启用、7 监听器、`platform` 识别为 `Leaf（getName）`。**未做完整玩法验收** |
 | **Purpur 1.21.11** | ⚠️ 理论可用，**未实测** | 下载源在本网络不可达（build 元数据可达、二进制端点超时）。识别逻辑与 Leaf 同路径 |
 | **其他 Paper 分支** | ⚠️ 显示为「未知分支」并照常加载 | 日志追加「未实测分支，如遇问题请附本行」 |
+| **1.21.11 以下的 1.21.x** | ❌ 加载期被服务端拒绝 | `api-version: 1.21.11` 是**下限**，由服务端在加载前判定，插件代码根本跑不到 |
+| **高于 26.4.1 的版本** | ⚠️ **只告警、不拒绝** | `api-version` 无法表达上限；26.5+ 若删改了本插件用到的方法，会以 `NoSuchMethodError` 明确报错，比一刀切拒绝更利于定位 |
 | **Spigot** | ❌ 拒绝加载（**未实测**，仅隔离类加载验证） | 以 paper-api 编译，缺 `DamageSource`/`Component` 等类。真 Spigot 无法获取（官方不发预编译 jar） |
 | **Folia 1.21.11** | ❌ 拒绝加载（✅ 已实测，14） | 区域化线程模型：`BukkitScheduler` 的**全局任务**在其上抛 `UnsupportedOperationException`，而主循环 / HUD / 露天异步补扫全部依赖全局调度 |
 
@@ -630,6 +658,179 @@ tick-interval（≥20 全局任务）
 启动方式与 17 项人工验收清单见 [ACCEPTANCE.md](ACCEPTANCE.md) §D。
 跨分支冒烟脚本见 [test-servers/run-smoke.ps1](test-servers/run-smoke.ps1)，
 操作手册见 **[PLATFORMS.md](PLATFORMS.md)**，结论见 ACCEPTANCE §M。
+
+### 12.2 版本区间是怎么来的（v1.7）
+
+一个 jar 同时支持 **1.21.11 – 26.4.1**，靠三条互相独立的机制：
+
+| 机制 | 位置 | 作用 |
+|---|---|---|
+| `api-version: 1.21.11` | `plugin.yml` | **下限**。服务端在加载前比较，低于它直接不加载（这是唯一由服务端执行的约束） |
+| 编译基线 = 1.21.11 的 paper-api | `pom.xml` 的 `paper.api.version` | 只用下端存在的 API，保证在 1.21.11 上不 `NoSuchMethodError` |
+| `-Platest-api` 前向编译 | `pom.xml` 的 profile | 用 26.4.1 的 API 再编译一遍，**在构建期**发现「26.x 删掉了什么」，而不是等玩家撞上 |
+
+- **`api-version` 无法表达上限**，所以 26.4.1 之上只告警不拒绝（见 §12.1 表）。拒绝会让
+  「26.5 只是加了个字段」这种情况变成完全不可用，而告警 + 真实异常更能定位问题。
+- **为什么不直接对 26.4.1 编译**：26.x 的 API 类是 class 文件 v69，`--release 21` 读不了；
+  真按 26.3 编译出来的 jar 在 1.21.11 上必然缺方法。**发布产物永远按基线编译。**
+- **26.x 是日历版本号**（26.1/26.2/26.3/26.4），与 `1.21.x` 不是同一套编号。版本比较必须是
+  数字三段比较：字符串比较会把 `26.3` 判成小于 `1.21.11`，`1.21.9` 也会被排到 `1.21.11` 之后。
+  实现见 `core/MinecraftVersion`（纯 Java，可单测）。
+- **Java 版本**：产物是 21 字节码，1.21.11 服可用 JDK 21 跑；26.x 服自身要求 JDK 25，
+  但那是**服务端**的要求，与插件字节码无关。
+
+### 12.3 流行插件兼容（v1.6）
+
+三类「服主一定会装」的插件，各有各的冲突形态。原则一致：**检测不到就完全旁路**，
+不因为「装了某插件」而改变任何默认行为。
+
+#### 12.3.1 登录插件（AuthMe / nLogin / LibreLogin / CatSeedLogin …）
+
+**冲突**：玩家加入后停在「输入密码」界面，移动和交互被登录插件锁住，但**其它插件的主循环照跑**。
+本插件会在这期间正常结算日晒——玩家一边打字一边掉血，死亡提示看起来完全是本插件的锅。
+
+**解法**（`compat/LoginGate`，配置节 `login_gate`）：
+
+1. **API 探测（精确）**：检测到 AuthMe v3 API 时直接问 `isAuthenticated(player)`。
+   nLogin 提供 AuthMe-API 兼容层，所以同一段反射同时覆盖两家。
+2. **时间宽限（兜底）**：没有公开 API 的登录插件，只按 join 后的头 `grace-seconds` 秒冻结。
+
+| 配置键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 总开关；false = 退回 v1.5 行为 |
+| `plugins` | AuthMe, nLogin, LibreLogin, FastLogin, CatSeedLogin, JiaLiao, CMILogin | 一个都没装 → 整段旁路 |
+| `grace-seconds` | `20` | 时间宽限；0 = 不做时间宽限 |
+| `max-pending-seconds` | `300` | API 回答「未登录」时的冻结上限，必须 ≥ grace |
+
+**为什么必须有上限**：探测回答 `false` 时无法区分「还没登录」与「会话状态坏了」。
+没有上限的话，一个坏掉的探测结果会让该玩家**永久免疫辐射**——等于悄悄关掉核心玩法。
+
+**一个必须记住的实现细节**：Bukkit 各插件的类加载器**互不可见**，
+`Class.forName("fr.xephi.authme.api.v3.AuthMeApi")` 写在我们自己的类里**永远**抛
+`ClassNotFoundException`。必须拿对方的 `Plugin` 实例，用
+`plugin.getClass().getClassLoader().loadClass(...)`。这一条有专门的回归测试
+（`AuthMeBackendTest`：构造隔离加载器，同时断言「对方加载器能找到」与「自己加载器找不到」）。
+
+判定结果体现在 `/rad status` 的 `login-gate` 行与启动日志 `登录宽限 ·` 行；
+被冻结的轮次在内部记为 `RoundResult.SKIPPED_LOGIN_PENDING`。
+
+#### 12.3.2 箱子商店（QuickShop-Hikari / ChestShop / ShopChest …）
+
+**冲突**：抗尘埃药的「制药台」是一台发射器/投掷器，而箱子商店允许把商店挂在这类容器上。
+两者落在同一台发射器上时，我们的「只收农作物 / 漏斗禁入」限制会拦下顾客买到的东西和店主
+的补货漏斗——表现为「商店突然不能用了」，而服主几乎不可能联想到辐射插件。
+
+**解法**（`compat/ShopGuard`，配置键 `anti_dust.skip-shop-containers`，默认 `true`）：
+只有**同时**满足「装了名单里的商店插件」与「容器上挂着告示牌」才让出物品流动限制。
+没装商店插件 = 完全不走这条路；装了但没挂牌 = 限制照常（不能靠装个插件白拿豁免）。
+
+- **为什么不调它们的 API**：四家商店 API 都要额外依赖，且「这个容器是不是商店」往往要先
+  遍历全服商店索引。挂牌判定零依赖、可解释。
+- **代价**：signless 模式的 QuickShop 商店仍会被拦。把商店挪到普通箱子，或关掉本键即可。
+- **让出的是什么**：只让出「只收农作物 / 漏斗禁入」。**合成本身不受影响**——结构成立时
+  木棍右键铁砧照样出品（有测试钉住这一点）。
+- **已知取舍**：玩家可以给自己的发射器插块牌子来绕过「只收农作物」。该限制本意是防止
+  「发射器变免费 9 格仓库」，而玩家想达到同样目的只需另放一台发射器，所以不引入新的实质能力。
+
+#### 12.3.3 PlaceholderAPI
+
+见 §7.4。v1.6 补了 `stage` / `login_pending` / `immune` 三个占位符，并对 `params` 为 null
+与未知参数做了 PAPI 语义处理，另加了真实单元测试。
+
+### 12.4 更新器（v1.7 新增）
+
+**它解决什么**：服主只需要装 `RadSurvivalUpdater.jar` 这一个文件，本体不用手动下载、不用手动替换。
+更新器在启用 5 秒后查一次 GitHub 最新发布，之后每 `check-interval-hours`（默认 6）小时查一次，
+有新版本就把本体写进 `plugins/RadSurvival.jar`。
+
+**它刻意不做什么**（这几条是设计，不是没做完）：
+
+| 不做 | 原因 |
+|---|---|
+| 不热加载 / 不热替换已装插件 | Bukkit 官方不支持运行期加载；Paper 1.20.5+ 重写了插件装载管线并缓存 `.paper-remapped/`。硬做出来的是「这次恰好成功、下次莫名失败」 |
+| 不自动重启服务器 | 重启是服主的决定。半夜重启会打断玩家，而且失败时没人看着 |
+| 不下载非配置来源的资产 | 只认 `repo` 指向的那个仓库的 release 资产；被换了内容会因校验和/身份不符而拒装 |
+| 不同时装本体与更新器 | 会出现两份本体，Bukkit 加载哪个不保证 |
+
+#### 12.4.1 配置（`plugins/RadSurvivalUpdater/config.yml`）
+
+扁平 `key: value`，**故意不引 YAML 库**（少一个 shade 依赖，解析器可 100% 单测覆盖）；
+不支持嵌套，写错了会在启动日志里逐条指出并回退默认值。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | `false` = 只留 `/radupdate` 手动命令 |
+| `repo` | `xgp2012/RadSurvival` | GitHub `owner/repo` |
+| `check-interval-hours` | `6` | 0 = 只在启动时查一次；负数按 0 处理并告警 |
+| `require-checksum` | `true` | 发布里缺 `.sha256` 时是否拒装。**不建议关** |
+| `target-jar` | `RadSurvival.jar` | 落地文件名；拒绝 `/`、`\`、`..` 与非 `.jar`（防目录穿越） |
+| `expected-plugin-name` | `RadSurvival` | 校验 jar 内 `plugin.yml` 的 `name` |
+| `github-token` | 空 | 只发给 `api.github.com`；资产下载**不带**它。留空即未配置 |
+
+#### 12.4.2 一次检查的完整流程
+
+```
+读 state.properties 的 etag
+  └─ GET /releases/latest（带 If-None-Match）
+       ├─ 304 且本地有 jar  → UP_TO_DATE（几乎不耗 API 配额）
+       ├─ 304 且本地缺 jar  → 按上次结果补装
+       └─ 200 → 解析发布
+            ├─ draft            → 跳过
+            ├─ 无合规模板资产   → NO_ASSET（不会瞎选一个 .jar）
+            ├─ 本地版本无法解析 → 跳过并说明（避免降级循环）
+            ├─ 编号规则不同     → 跳过（日期式 vs 语义化不互相比较）
+            ├─ 本地 >= 远端     → UP_TO_DATE
+            └─ 本地 <  远端     → 安装
+                 ① 下载到 plugins/.updater-tmp/*.part
+                 ② SHA-256 比对（.sha256 资产）
+                 ③ 读 plugin.yml：name 必须匹配，version 必须等于发布版本
+                 ④ ATOMIC_MOVE 覆盖，旧文件留 .bak
+```
+
+**每一步失败都不动现有 jar**——把一个能跑的插件换成半截文件，比「没更新成功」严重得多。
+第 ③ 步的「版本必须等于发布版本」是为了挡住镜像/缓存错位：资产名说新版、内容却是旧版时拒装。
+
+#### 12.4.3 两道防线的分工
+
+| 防线 | 防的是什么 | 不加会怎样 |
+|---|---|---|
+| SHA-256 | 传输损坏：代理截断、磁盘写满、连接中断 | 装进 `plugins/` 后服务端报 `ZipException`/`InvalidPluginException`，服主第一反应是「更新器坏了」 |
+| jar 身份（`plugin.yml` 的 `name`+`version`） | 装错东西：仓库改名、资产被替换、误把源码包发上 release | 静默装进一个不相干的插件，或装进一个版本对不上的旧包 |
+
+#### 12.4.4 版本号比较（最容易写错的一处）
+
+发布号是「日期 + 当天第几次构建」，例如 `2026-12-31-10`。**必须逐段按数值比**：
+字符串比较会得出 `2026-12-31-10 < 2026-12-31-3`，于是更新器永远认为「已是最新」，
+表现为**静默不工作**——没有任何报错，只是永远不更新。这是最难查的一类故障，
+所以 `ReleaseVersion` 单独有 7 条测试（含 `10 > 3`、跨天/跨月/跨年、两种编号规则不互比）。
+
+#### 12.4.5 命令与排查
+
+| 命令 | 作用 |
+|---|---|
+| `/radupdate status` | 已装本体版本、文件路径、上次检查结论、仓库与开关状态 |
+| `/radupdate check` | 联网检查（只读，不下载），有新版本会提示 |
+| `/radupdate update` | 联网检查并安装（仍需重启生效） |
+| `/radupdate help` | 列出子命令（不带参数时等同 `status`） |
+
+权限节点 `radsurvivalupdater.admin`（默认 OP）；`status` 也只对管理员开放，
+因为它会暴露仓库地址与版本信息。
+
+| 现象 | 原因与处理 |
+|---|---|
+| `查询 GitHub 失败：(certificate_unknown) PKIX path building failed` | JVM 信任库不含环境的 TLS 拦截根证书。Windows 上加 `-Djavax.net.ssl.trustStoreType=WINDOWS-ROOT`，或把代理根证书导入信任库 |
+| `403` / `429` | 匿名 API 限额 60 次/小时/IP。填 `github-token`（只读即可），或把间隔调大 |
+| `发布里没有 …sha256，而配置要求必须校验` | 发布资产不全。等下一版，或确认自己没指向 fork |
+| `下载到的插件名是 X，与期望的 RadSurvival 不一致` | `repo` 指错了仓库，或资产被替换 |
+| 装好但 `/rad` 命令没有 | 需要**再重启一次**：更新器只换文件，不热加载 |
+
+> **未做的验证（如实标注）**：更新器的真实端到端只在 Paper 1.21.11-132 上跑过
+> （只放更新器 → 自动下载 → 落地 → 重启后本体加载 → 第二次启动认「已是最新」）。
+> 26.x 服务端上的更新器**未单独实测**；GitHub 被墙/需要代理的网络环境**未实测**。
+> 证据见 ACCEPTANCE §P.3。
+
+---
+
 
 ---
 
@@ -685,7 +886,9 @@ tick-interval（≥20 全局任务）
   - **测试**：315 → 332（`ServerBrandTest` 11 + `ServerBrandWiringMockBukkitTest` 3 +
     `ServerBrandSpigotIsolatedTest` 3），反向验证共 4 项，记录见 [CHANGELOG.md](CHANGELOG.md) v1.4.0。
   - **升级**：`config.yml` 无任何变更，直接覆盖 jar 即可。
-- **v1.4.1 ✅（本期）**：制药台结构简化为竖列三格（333 条测试全绿）。
+- **v1.6 ✅**：支持区间 1.21.11–26.3 + 登录插件/箱子商店/PAPI 兼容（406 条测试全绿，见 §12.2/§12.3）。
+- **v1.7 ✅（本期）**：上端升到 **26.4.1**（`Consumable#sound` 签名变化已用反射兼容）+ 新增
+  **更新器**（`RadSurvivalUpdater.jar`，见 §12.4）。主工程 408 条 + 更新器 41 条测试全绿。
   - **变更**：抗尘埃药合成结构由「发射器 + 上方铁砧 + 同层 8 邻原木」改为
     **最上铁砧 → 中间发射器/投掷器 → 最下铁块**；四个水平方向放什么方块都不再参与判定，
     占地从 3×3 缩到 1×1。

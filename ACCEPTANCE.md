@@ -8,7 +8,7 @@
 
 | 项 | 结论 | 证据位置 |
 |---|---|---|
-| 全量构建与测试 | ✅ **333 条测试，0 失败 0 错误 0 跳过**（v1.1 时 188 → v1.2 265 → v1.3 268 → v1.3.1 310 → v1.3.2 315 → v1.4.0 332 → v1.4.1 **333** — 见 §K、§L、§N） | §A、§J.1、§K、§L.2、§N.1 |
+| 全量构建与测试 | ✅ **主工程 408 条 + 更新器 41 条测试，0 失败 0 错误 0 跳过**（v1.1 188 → v1.2 265 → v1.3 268 → v1.3.1 310 → v1.3.2 315 → v1.4.0 332 → v1.4.1 333 → v1.6 406 → v1.7 **408**+39 — 见 §K、§L、§N、§O、§P） | §A、§J.1、§K、§L.2、§N.1、§O.1、§P.1 |
 | 插件实机加载 | ✅ 启用成功、零异常、零 libraries 下载 | §B.1 |
 | `libraries:` 通道风险 | ⚠️ **本环境不可用（Connection reset）→ 已切默认 shade+relocate，thin 通道保留可切换** | §B.2 |
 | 配置生成与校验 | ✅ 与仓库默认逐字节一致；坏配置 reload 拒载并保留旧配置 | §B.3–B.4 |
@@ -20,6 +20,8 @@
 | **v1.3.2 负 Y 露天判定**（315 条测试） | ✅ **真实客户端实机复验通过**：修复前报「遮蔽安全」，修复后报「露天」并正常累积腐蚀/结算伤害；上表四项数值全部逐位吻合 | §L |
 | **v1.4.0 品牌识别与防御**（332 条测试） | ✅ Paper/Leaf 放行、Folia 拒绝加载（真实服务端验证）；Spigot 仅隔离类加载、Purpur 未实测，口径保持「未实测」 | §M |
 | **v1.4.1 制药台结构简化**（333 条测试） | ⚠️ **构建/测试通过，实机结构判定待复验**：结构规则改由 MockBukkit 真实方块链路覆盖（`structureRecognition` 覆盖「拆下方铁块 → 失败且点名」），新结构在真实客户端上的搭建/敲击手感建议上线前手工复跑 | §N |
+| **v1.6 支持区间与插件兼容**（406 条测试） | ✅ **区间两端真机通过**（Paper 1.21.11 + JDK 21 / Paper 26.3 + JDK 25，均 `Status: OK`）；登录门反射链用桩 AuthMe 在真服验证命中；商店/登录的结算链路用 MockBukkit 真实玩家覆盖；**真实第三方插件联调未做**（网络限制，已如实记录） | §O |
+| **v1.7 上端 26.4.1 + 更新器**（主工程 408 条 + 更新器 41 条） | ✅ **26.4／26.4.1 两个端点真机通过**（`Status: OK`，均 JDK 25）；`Consumable#sound` 签名变化由 **API 级探针**给出分支证据（物品创建未做端到端，需在线玩家）；更新器在全新服务端上**只装它一个 jar**即完成下载→校验→落地→重启后本体正常加载，二次启动幂等认「已是最新」 | §P |
 
 ## A. 全量构建与测试
 
@@ -687,5 +689,180 @@ $env:JAVA_HOME='D:\java21'; mvn -B clean package
 > 以及**存量建筑**的迁移指引。前者漏一处就出现「文档说三格、help 说一圈原木」的矛盾；
 > 后者漏了，升级当天玩家会以为插件坏了。
 
+---
 
+## O. v1.6 验收：支持区间 1.21.11–26.3 与流行插件兼容
+
+> 验收日期：2026-12-30（Asia/Shanghai）
+> 变更：支持区间上移到 `1.21.11–26.3`；新增登录插件宽限门、箱子商店守卫、PAPI 加固。
+
+### O.1 构建与两条编译路径
+
+```
+# ① 基线编译 + 全量测试（JDK 21，产物 = Java 21 字节码）
+$env:JAVA_HOME='D:\java21'; mvn -B clean package
+[INFO] Tests run: 406, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+[INFO] Building jar: D:\code\FT\target\RadSurvival.jar   （1,910,480 B）
+
+# ② 前向兼容编译（JDK 25，26.3 的 paper-api；只编译、不发布）
+$env:JAVA_HOME='D:\java25'; mvn -B -Platest-api -DskipTests compile
+[INFO] BUILD SUCCESS
+```
+
+| 检查 | 结论 |
+|---|---|
+| 两条编译路径都绿 | ✅ 既没有「在新服上缺接口」，也没有「在老服上用了新接口」 |
+| 产物字节码版本 | ✅ 仍是 21（`--release 21`），1.21.11 服可用 JDK 21 运行 |
+| MockBukkit ↔ paper-api 配对 | ✅ `mockbukkit-v1.21:4.116.3` 对 `paper-api 1.21.11`；换任一侧都要重新配对 |
+
+### O.2 真机：区间两端
+
+| 服务端 | JDK | 关键日志 | 结论 |
+|---|---|---|---|
+| Paper **1.21.11**-132 | 21 | `版本 · 服务端 1.21.11 · 支持区间 1.21.11–26.3 · 已验证区间内`<br>`平台 · Paper（类探测）`<br>`接线 · 监听器 7 个`<br>`Done (…)` | ✅ 下端可用 |
+| Paper **26.3**-259 | 25 | `版本 · 服务端 26.3 · 支持区间 1.21.11–26.3 · 已验证区间内`<br>`平台 · Paper（类探测）`<br>RCON `/rad status` 的 `server-version` 行正确 | ✅ 上端可用 |
+
+两条都同时满足：插件启用、无异常栈、HUD/命令可用。冒烟脚本输出 `Status: OK`。
+
+### O.3 登录插件兼容的真机证据（桩 AuthMe）
+
+本环境无法直接下载 AuthMe（依赖仓库极慢），因此用**同形状的桩插件**验证最关键的
+「跨插件类加载器反射」这条链——它才是真机上唯一可能静默失效的地方：
+
+```
+plugins/ 下同时放 RadSurvival.jar 与 stub-authme.jar（插件名 AuthMe，
+自带 fr.xephi.authme.api.v3.AuthMeApi#getInstance()/isAuthenticated(Player)）
+```
+
+| 观察点 | 实际输出 | 说明 |
+|---|---|---|
+| 启动日志 `登录宽限 ·` 行 | `已检测到 AuthMe · 探测 AuthMe · 宽限 20s · 上限 300s` | 「探测 AuthMe」= 反射链**命中**；若用错类加载器，这里会显示「无公开 API，仅时间宽限」 |
+| `/rad status` 的 `login-gate` 行 | `已检测到 AuthMe · 探测 AuthMe · 宽限 20s · 上限 300s §8待登录 0 人` | 与日志同源，服主不必翻日志 |
+| 未装任何登录插件时 | `未检测到登录插件（不冻结）` | 旁路路径也验证过，原版手感不变 |
+
+**为什么这条证据不可省**：`AuthMeBackend` 若写成 `Class.forName("fr.xephi.authme.api.v3.AuthMeApi")`，
+单元测试里只要该类恰好在测试类路径上就是绿的，而真服上**永远**探测不到（Bukkit 插件类加载器
+互不可见）。因此同时保留了两层证据：真机日志（本表）+ 隔离类加载器单测（`AuthMeBackendTest`
+里「对方加载器能找到 / 自己加载器找不到」两条断言）。
+
+结算冻结链路由 `LoginGateSettlementMockBukkitTest` 覆盖（真实 `RadiationTask` + MockBukkit 玩家）：
+装了登录插件时首轮判定为 `SKIPPED_LOGIN_PENDING`、零伤害零累积；`grace-seconds: 0` 变体下
+恢复掉血与腐蚀累积；没有加入记录的在线玩家不被冻结。
+
+### O.4 箱子商店兼容
+
+| 检查项 | 证据 |
+|---|---|
+| 没装商店插件 → 完全旁路 | `ShopGuardTest#inactiveWithoutShopPlugin` |
+| 装了但容器没挂牌 → 限制照常 | `ShopGuardTest#noSignKeepsRestriction`（远处牌子不算） |
+| 装了 + 侧面墙牌 → 让出 | `ShopGuardTest#wallSignCountsAsShop`（facing = 从容器指向牌子） |
+| 墙牌背面没贴着容器 → 不让出 | `ShopGuardTest#wallSignFacingAwayDoesNotCount` |
+| 配置可回退 | `ShopGuardTest#disabledByConfig`（`skip-shop-containers: false`） |
+| 接线到生产对象 | `ShopCompatMockBukkitTest`：同一套结构，**只差一块牌子**，`restrictsContainer()` 由 true 变 false |
+| 让出物品流动 ≠ 关掉玩法 | `ShopCompatMockBukkitTest#shopContainerCanStillCraft`：挂牌容器上木棍右键铁砧仍产出 1 瓶 |
+
+### O.5 未做的事（如实记录）
+
+| 项 | 状态 | 原因 / 补齐方式 |
+|---|---|---|
+| 真 AuthMe / nLogin / LibreLogin 实机联调 | **未做** | 本网络拉取这些 jar 极慢；改用同形状桩插件验证反射链（§O.3）。真实插件的 API 若与桩不同，`AuthMeBackend` 会退化为「无后端 → 只走时间宽限」，不会崩 |
+| 真 QuickShop-Hikari / ChestShop 交易 | **未做** | 同上。判定依据是「插件名 + 容器挂牌」，两者都在 MockBukkit 里真实构造过 |
+| 机器人走到 PLAY 阶段验证冻结掉血 | **未完成** | `tools/mcbot.cjs` 在 1.21.11（协议 774）的 configuration 阶段仍卡住：服务端 `select_known_packs` 的 clientbound id 与机器人硬编码的不一致，且猜错一次会把服务端 encoder 打崩（`Pipeline has no outbound protocol configured`）。改用 MockBukkit 真实玩家覆盖同一条链路（§O.3 末段），**不保留不可靠的客户端路径** |
+| 26.4+ 的兼容 | ✅ **已在 v1.7 验证**（26.4-71 与 26.4.1-94 均冒烟通过），见 §P | — |
+
+## P. v1.7 验收：上端 26.4.1 + 更新器
+
+> 变更：支持区间上端从 `26.3` 升到 **`26.4.1`**（26.4 与 26.4.1 两条线都实测）；
+> 新增独立插件 **`RadSurvivalUpdater.jar`**（服主只装这一个，本体由它自己下载/更新）。
+
+### P.1 构建与两条编译路径
+
+```
+# ① 基线编译 + 全量测试（JDK 21，产物是 Java 21 字节码）
+$env:JAVA_HOME='D:\java21'; mvn -B clean package
+[INFO] Tests run: 408, Failures: 0, Errors: 0, Skipped: 0
+
+# ② 前向兼容编译（JDK 25，26.4.1 的 paper-api；只编译、不发布）
+$env:JAVA_HOME='D:\java25'; mvn -B -Platest-api -DskipTests clean compile
+EXIT=0
+
+# ③ 更新器（独立工程）
+$env:JAVA_HOME='D:\java21'; mvn -B -f updater/pom.xml package
+[INFO] Tests run: 41, Failures: 0, Errors: 0, Skipped: 0
+```
+
+**① 的第一版是失败的**，这条记录比「通过」本身更重要：
+
+```
+[ERROR] DustItemFactory.java:[134,31] incompatible types:
+        net.kyori.adventure.key.Key cannot be converted to org.bukkit.Sound
+```
+
+原因：`Consumable.Builder#sound(...)` 在 26.4 把参数类型从 `Key` 换成了 `Sound`。
+两端签名不可通约（同一份源码无法同时编译），最终改为**签名探针 + 反射**（DEVELOPMENT §10.10.①）。
+
+### P.2 26.4.1 的签名证据（离线探针）
+
+`tools/probe-consumable-sound.java` 直接打印每个 paper-api 里真实存在的 `sound(...)` 签名：
+
+| paper-api | 存在的签名 | 探针判定 | 结果 |
+|---|---|---|---|
+| `1.21.11-R0.1-SNAPSHOT`（基线） | `sound(net.kyori.adventure.key.Key)` | Key 分支 | `RESULT OK` |
+| `26.3.build.277-stable` | `sound(net.kyori.adventure.key.Key)` | Key 分支 | `RESULT OK` |
+| `26.4.1.build.94-beta`（新上端） | `sound(org.bukkit.Sound)` | Sound 分支（26.4+） | `RESULT OK` |
+
+同时确认 `Sound.valueOf(String)` 与 `Sound.ENTITY_GENERIC_DRINK` 在三个版本里都存在——
+所以**参数可以正常构造，只有 `sound(...)` 的调用点需要反射**。
+
+> 探针在离线 JVM 上探 `Sound` 字段会撞 `ExceptionInInitializerError`（`Sound.<clinit>` 需要
+> Bukkit 的 `RegistryAccess`，只有活着的服务端才提供）。这不是缺陷：分支判定在探字段之前就已打印，
+> 真机上由服务端提供注册表。
+
+### P.3 真机：区间两端 + 更新器端到端
+
+**① 两个新增端点的冒烟（`test-servers/run-smoke.ps1 -Server paper2641,paper264`）**
+
+| 服务端 | JDK | 关键日志 | 结论 |
+|---|---|---|---|
+| Paper **26.4.1**-94（BETA） | 25 | `版本 · 服务端 26.4.1 · 支持区间 1.21.11–26.4.1 · 已验证区间内`<br>`平台 · Paper（类探测）` | ✅ `Status: OK` |
+| Paper **26.4**-71（ALPHA） | 25 | `版本 · 服务端 26.4 · 支持区间 1.21.11–26.4.1 · 已验证区间内`<br>`平台 · Paper（类探测）` | ✅ `Status: OK` |
+
+**② 更新器端到端（全新服务端，`plugins/` 里只有 `RadSurvivalUpdater.jar`）**
+
+| 步骤 | 观察 | 结论 |
+|---|---|---|
+| 首次启动 | `已生成默认配置：plugins\RadSurvivalUpdater\config.yml`<br>`更新器已启用 · 仓库 xgp2012/RadSurvival · 每 6 小时检查 · 校验和 开启` | ✅ 零配置可用 |
+| 5 秒后自动检查 | `开始下载 RadSurvival-2026-11-23-1.jar（1.8 MB）`<br>`已安装 RadSurvival.jar → 2026-11-23-1`<br>`★ 重启服务器后生效（本插件不热加载插件，这是有意为之）` | ✅ 真实从 GitHub Releases 下载并落地 |
+| 落地文件 | `plugins/RadSurvival.jar`，1,889,173 字节；jar 内 `plugin.yml` 为 `name: RadSurvival` / `version: 2026-11-23-1` | ✅ 身份正确 |
+| 状态文件 | `plugins/RadSurvivalUpdater/state.properties`：`etag=W/"70267d…"`、`installed=2026-11-23-1` | ✅ ETag 已缓存 |
+| **第二次启动**（重启后） | `- RadSurvival (2026-11-23-1), RadSurvivalUpdater (1.0.0)`<br>本体正常启用（7 监听器、`平台 · Paper（类探测）`）<br>更新器：`本体已是最新（本地 2026-11-23-1）` | ✅ 幂等，未重复下载 |
+| `/radupdate status`（RCON） | `更新器 · v1.0.0` / `已装本体 · 2026-11-23-1 · 文件 plugins/RadSurvival.jar` / `上次检查 · 已是最新（本地 2026-11-23-1，远端 2026-11-23-1）` / `仓库 xgp2012/RadSurvival · 校验和 开启` | ✅ 命令可用 |
+
+**②-补：验收中发现并修掉的一个真实参数问题**：某次重跑时 1.8 MB 的 jar 下载 122 秒后
+`request timed out`——资产下载与 API 请求共用 120s 超时。已改为**资产下载 300s + 失败重试一次**
+（API 请求仍短超时）。失败那次的现场也符合设计：**没有留下半截 jar**、临时文件被清掉、
+下一周期可重试。
+
+**③ 更新器单元测试（41 条）**，覆盖的都是「会造成真实事故」的分支：
+
+| 断言 | 为什么必须测 |
+|---|---|
+| 校验和不匹配 → 拒绝安装且**原 jar 一字节不动** | 换成半截文件比「没更新成功」严重得多 |
+| 插件名不对 / jar 内部版本与资产名不符 → 拒绝安装 | 挡住指错仓库与镜像缓存错位 |
+| 本地版本更新时**不降级**、不下载 | 手动装过新版的人不该被自动改回旧版 |
+| 网络失败 → 不动现有文件 | 断网/限流时不能把能跑的插件弄坏 |
+| `2026-12-31-10 > 2026-12-31-3` | 按字符串比会「永远显示已是最新」——静默不工作 |
+| 仅检查模式不下载 | `/radupdate check` 不该偷偷改文件 |
+
+### P.4 未做的事（如实记录）
+
+| 项 | 状态 | 原因 / 补齐方式 |
+|---|---|---|
+| 26.4／26.4.1 上的**物品创建**（`DustItemFactory` 实际跑一遍） | **未做端到端** | 需要玩家在线才能触发 `/rad dust give`；RCON 无法构造在线玩家，`tools/mcbot.cjs` 在协议 774 上放弃（§O.5）。改用**签名级探针**给出「哪条分支会被走」的确切证据（§P.2） |
+| 更新器在 **26.x 服务端**上的行为 | **未单独实测** | 端到端只在 Paper 1.21.11-132 上跑过。更新器只依赖 `Bukkit.getMinecraftVersion()` 与文件 IO，26.x 差异面很小，但没测就是没测 |
+| 更新器在**需要代理/被墙**的网络下 | **未实测** | 本环境直连 GitHub 可用；仅在 JVM 信任库不含拦截证书时遇到过 `PKIX path building failed`（已写入 ADVANCED §12.4.5） |
+| 更新器**热加载**本体 | **不做**（设计决定） | Bukkit 不支持运行期加载；Paper 1.20.5+ 重写装载管线并缓存 `.paper-remapped/`。只换文件、提示重启 |
+| 更新器**自动重启**服务器 | **不做**（设计决定） | 重启是服主的决定；半夜重启打断玩家且失败无人值守 |
+| 26.4 线上 **build 71 之后的构建** | **未逐一验证** | 26.4 线可能继续出 build；插件只做数值区间判定，与具体 build 无关 |
 

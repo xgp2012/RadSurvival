@@ -1,6 +1,6 @@
 # RadSurvival Bug 排查报告
 
-> 排查范围：`src/main/java` 全部 33 个类（约 5,400 行）+ `plugin.yml` / `config.yml` / `pom.xml`
+> 排查范围：`src/main/java` 全部 39 个类（约 7,700 行）+ `plugin.yml` / `config.yml` / `pom.xml`
 > 排查方式：人工精读核心链 + 4 个子代理并行审计（物品 / 反馈+命令 / 配置+构建 / API+测试有效性）
 > 判定标准：每条缺陷都必须能说出「触发条件 → 影响」，并能写出可复现的断言
 > 基线：排查前 268 测试全绿；排查后 **277 测试全绿**（新增 9 条复现用例）
@@ -322,3 +322,82 @@ BossBar 缓存在 `bossbars` map 里，但客户端侧的 BossBar 会在死亡�
 **文档同步**：`RadiationTask` 类注释里「减免 ≥ 1.0 完全免疫短路」「全下界合金零伤害零累积」为 v1.1 语义，
 已改写为 v1.2 实际链路（无免疫分支、恒有保底伤害，唯一真免疫来自抗尘埃药窗口）。
 `DayNightProvider` 注释与实现经核对**一致**（四段左闭右开、黄昏 12000–13000），无需改动。
+
+---
+
+## 七、v1.6 兼容层自查（2026-12-30）
+
+版本区间上移到 1.21.11–26.3 并新增三类插件兼容后，按同一判定标准复查新增代码（v1.7 的 26.4.1 + 更新器见「七·续」）。
+
+### 7.1 已在实现期抓到并修掉的缺陷
+
+| 编号 | 位置 | 缺陷 | 影响 | 处理 |
+|---|---|---|---|---|
+| C-1 | `compat/AuthMeBackend` | 用 `Class.forName(...)`（自己的类加载器）解析 AuthMe API | **整个登录兼容层永不生效**，且单元测试如果让该类恰好在测试类路径上会是**绿的**——典型的「测得到、跑不到」 | 改用 `plugin.getClass().getClassLoader()`；`AuthMeBackendTest` 用隔离 `URLClassLoader` 同时钉住正反两面 |
+| C-2 | `compat/LoginGate` | 构造函数返回类型写错（`PluginConfig` 而非 `LoginGateConfig`）、条件表达式里 `Integer`/`int` 混用 | 编译失败（幸好是编译期） | 编译错误直接暴露，已修 |
+| C-3 | `compat/LoginGate` | `detectedText()` 直接 `String.join` 一个 `Set.copyOf` 结果 | 同一台服两次启动可能打印不同顺序，排障时误以为配置变了 | 改为按名字排序输出 |
+| C-4 | `compat/LoginGate` | 遗留 4 个未使用的私有方法（`configOrNull`/`hasBackend`/`now`/`normalize`） | 违反「跑不到的代码就是死代码」原则 | 重写时删除 |
+| C-5 | `placeholder/RadSurvivalExpansion` | `onRequest` 对 `params == null` 直接 `toLowerCase` | 裸 `%radsurvival_%` 或某些计分板插件传空段时抛 NPE，PAPI 只记一条 warning → 占位符「时好时坏」 | 返回 `null`（PAPI 语义 = 不响应） |
+| C-6 | `test-servers/run-smoke.ps1` | 编辑后丢失 UTF-8 BOM | Windows PowerShell 5.1 按 ANSI 读中文注释 → 满屏 `Unexpected token`，脚本完全不可用 | 重新写入 BOM；PLATFORMS.md 记下这条坑 |
+| C-7 | `test-servers/run-smoke.ps1` | 单一 `$JAVA_HOME` 无法同时跑 1.21.11（JDK 21）与 26.x（JDK 25） | 只能手动改环境变量，容易忘 | 新增 `$javaMap`，按服务端切 JDK |
+
+### 7.2 经核实**不成立**的担心
+
+| 担心 | 结论 |
+|---|---|
+| 「登录宽限会让没装登录插件的服也护住前 20 秒」 | 不成立：`active()` 为 false 时 `onJoin` 根本不登记，`isPending` 恒 false |
+| 「探测回答 `false` 会让玩家永久免疫」 | 不成立：受 `max-pending-seconds` 上限约束，到点一律恢复结算 |
+| 「插件热启用时在线的玩家会被冻结」 | 不成立：没有 join 记录 → 直接返回 false（刻意不臆造宽限窗口） |
+| 「装了 QuickShop 就能随便往发射器塞东西」 | 不成立：还要求容器**挂牌**；没挂牌时限制照常 |
+| 「让出容器限制会连合成都关掉」 | 不成立：只让出「只收农作物 / 漏斗禁入」，合成分支独立（有测试钉住） |
+| 「上端编译能过就代表下端也能跑」 | 不成立：26.x 类文件是 v69，`--release 21` 读不了。**两条编译路径都要绿** |
+
+### 7.3 登记在案、未修（需要外部条件）
+
+| 项 | 状态 | 原因 |
+|---|---|---|
+| 桩 AuthMe 与真实 AuthMe 的 API 形状差异 | 未验证 | 本网络拉不下真 jar。若真实 API 不同，`AuthMeBackend` 会退化为「无后端 → 纯时间宽限」，不会崩 |
+| signless 模式的 QuickShop 商店仍会被拦 | 已知取舍 | 判定依据是挂牌，signless 无法零依赖识别。可用 `skip-shop-containers: false` 或把商店挪到普通箱子 |
+| 玩家给自己发射器挂牌以绕过「只收农作物」 | 已知取舍 | 该限制本意是防「免费 9 格仓库」，另放一台发射器即可达到同样目的，不引入新的实质能力 |
+| `tools/mcbot.cjs` 在协议 774 无法进 PLAY | 未解决 | 服务端 config 阶段包 id 与机器人硬编码不一致；猜错会把服务端 encoder 打崩。已改用 MockBukkit 真实玩家覆盖同一链路，**不再保留不可靠的客户端路径** |
+
+### 7.4 v1.7 自查（26.4.1 + 更新器，2026-12-31）
+
+按同一判定标准复查 v1.7 新增代码。**这次的重点不是「插件会不会算错伤害」，而是
+「更新器会不会把一台能跑的服务端弄坏」**——它是唯一会写 `plugins/` 的组件。
+
+| 编号 | 位置 | 自查发现 | 结论 |
+|---|---|---|---|
+| D-1 | `UpdaterConfig#safeFileName` | `target-jar` 会被拼进文件路径；`../x.jar` 能写到 `plugins/` 之外 | ✅ 已挡：拒绝 `/`、`\`、`..`、非 `.jar`，回退默认值并告警（有测试） |
+| D-2 | `JarVerifier#install` | 直接覆盖会留下「半个 jar」窗口；失败后旧文件已丢 | ✅ 已挡：先 `.bak`，再 `ATOMIC_MOVE`；异常路径回滚备份 |
+| D-3 | `UpdateService#install` | 校验和/身份失败时临时文件残留 | ✅ 已挡：所有出口都 `deleteQuietly(tempJar)`；临时目录固定为 `plugins/.updater-tmp` |
+| D-4 | `UpdateService#handleFound` | 本地版本无法解析时若直接覆盖，会形成「装完又不认」的降级循环 | ✅ 已挡：解析失败一律跳过并说明，不覆盖 |
+| D-5 | `ReleaseVersion#compareTo` | 「日期+构建号」按字符串比会得出 `10 < 3` → 永远认为已是最新（**静默不工作**） | ✅ 已挡：逐段数值比 + `sameScheme` 拒绝跨规则比较；7 条测试钉住 |
+| D-6 | `UpdateService#install` | 资产名说新版、jar 内部 `version` 却是旧版（镜像缓存错位）时会被当成新版装上 | ✅ 已挡：内容版本必须等于发布版本 |
+| D-7 | `UpdaterPlugin#runCheck` | 周期任务里抛异常会被 `ScheduledExecutor` **永久取消**，此后更新器静默失效 | ✅ 已挡：`catch (Throwable)` 记录后继续 |
+| D-8 | `UpdaterPlugin#onEnable` | 所有网络操作若落在主线程会卡服 | ✅ 已挡：独立单线程池（daemon），禁用时 `shutdownNow` |
+| D-9 | `UpdaterCommand#runAsync` | `CommandSender` 不是线程安全的，异步线程里直接 `sendMessage` 有风险 | ✅ 已挡：`thenAccept` 在当前线程收口（主线程发起命令），并有失败兜底 |
+| D-10 | `updater/pom.xml` | 新建工程漏了资源过滤 → `plugin.yml` 里留下 `${project.version}` 字面量 | ✅ 已修（真机日志发现：`RadSurvivalUpdater (${project.version})`） |
+| D-11 | `UpdaterConfig#parse` | 模板里 `github-token: ''` 会触发「为空，已回退默认值」告警，导致每次启动都多一条噪音 | ✅ 已修：该键留空视为「未配置」且不告警（模板自测钉住） |
+| D-12 | `UpdateService#check` | 304 时若本地缺 jar，原实现会直接报「没有发布信息」，等于**永远补不回来**（有人手删了 jar 就只能等下一版） | ✅ 已修：丢掉 ETag 重问一次拿完整发布再补装，并补 2 条测试 |
+| D-13 | `DustItemFactory#applyConsumeSound` | 反射失败时若每次创建都打日志，会刷屏 | ✅ 已挡：`AtomicBoolean` 只警告一次 |
+
+**「担心但不成立」的项**（复查后确认不需要改动）：
+
+| 担心 | 结论 |
+|---|---|
+| 「更新器会自动重启服务器，半夜打断玩家」 | 不成立：代码里没有任何重启/关机调用，装完只打印「重启后生效」 |
+| 「更新器会热加载本体」 | 不成立：明确不做。Bukkit 不支持运行期加载，Paper 1.20.5+ 重写装载管线 |
+| 「没配 token 就会频繁撞 60 次/小时限额」 | 不成立：ETag 条件请求命中 304 时不计入内容下发；默认 6 小时间隔，一天最多 4 次请求 |
+| 「更新器会把本体降级」 | 不成立：`local >= remote` 一律 UP_TO_DATE，本地版本无法解析时直接跳过 |
+| 「两个 jar 会互相覆盖」 | 不成立：本体固定写 `plugins/RadSurvival.jar`；手动版是日期命名，两者文件名不同——**但会被 Bukkit 当成两个插件**，故文档要求二选一 |
+| 「26.4 的 `sound(Sound)` 分支没被真机验证过」 | **部分成立**：物品创建需要在线玩家，RCON 构造不出来。已用 API 级签名探针给出「哪条分支会被走」的确切证据，并在文档里如实标注「未做端到端」 |
+
+**登记在案、未修（需要外部条件）**：
+
+| 项 | 状态 | 原因 |
+|---|---|---|
+| 更新器在 26.x 服务端上的行为 | 未实测 | 端到端只在 Paper 1.21.11-132 上跑过；差异面只有 `Bukkit.getMinecraftVersion()` 与文件 IO |
+| 更新器在需要代理/被墙的网络下 | 未实测 | 本环境直连可用。仅遇到 JVM 信任库缺拦截证书（`PKIX path building failed`），处理方式已写入 ADVANCED §12.4.5 |
+| 26.4／26.4.1 上的物品创建端到端 | 未做 | 需在线玩家；`tools/mcbot.cjs` 在协议 774 已放弃（见 §7.3 末行） |
+| Gitee / 自建镜像源 | 未做 | `repo` 只支持 GitHub Releases API 形状；要镜像得换 `ReleaseSource` 实现 |

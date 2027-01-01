@@ -4,7 +4,7 @@
 > [ADVANCED.md](ADVANCED.md)，设计规格与决策记录看 [plan.md](plan.md)，实机验收证据看
 > [ACCEPTANCE.md](ACCEPTANCE.md)。
 >
-> 最后更新：2026-11-23（§10.9 v1.4.1 制药台结构简化、§8.4 测试分布 333 条、§13.1 改结构配方）
+> 最后更新：2026-12-31（v1.7：上端升到 26.4.1、新增 `updater/` 更新器工程；主工程 408 条 + 更新器 41 条）
 
 ---
 
@@ -12,7 +12,7 @@
 
 | 顺序 | 做什么 | 耗时 |
 |---|---|---|
-| 1 | 跑通 `mvn -B clean package`，确认 **333 条全绿**（JDK 21，见 §12 警告） | ~2 min |
+| 1 | 跑通 `mvn -B clean package`，确认 **408 条全绿**（JDK 21，见 §12 警告）；再跑 `mvn -B -f updater/pom.xml package` 确认更新器 **41 条全绿** | ~5 min |
 | 2 | 读 [§3 一轮结算的完整链路](#3-一轮结算的完整链路)，这是全插件的主动脉 | 5 min |
 | 3 | 读 [§3.1 露天判定的缓存与列键](#31-露天判定的缓存与列键v13-改写-v132-修下界改判定前必读)，判定抖动的根因都在这里 | 5 min |
 | 4 | 读 [§10 已知问题与踩坑](#10-已知问题与踩坑记录)，避开历史真实故障 | 10 min |
@@ -35,11 +35,11 @@
 
 | 项 | 值 |
 |---|---|
-| 目标平台 | Paper **1.21.11**（build 132 实测），`api-version: '1.21'` |
-| 语言/JDK | Java **21**（`maven.compiler.release=21`） |
-| 构建 | Maven 3.10+，JDK 21（本机验证：`D:\java21`，Azul Zulu 21.0.12.1） |
-| 产物 | 自包含 fat jar，约 1.8 MB，内嵌库已 relocate 到 `com.ft.radsurvival.lib.*` |
-| 测试规模 | **333 条**（纯内核 + MockBukkit 集成），全绿、无跳过 |
+| 目标平台 | Paper **1.21.11 – 26.4.1**（1.21.11-132、26.3-259、26.4-71、26.4.1-94 均实测），`api-version: '1.21.11'` |
+| 语言/JDK | Java **21**（`maven.compiler.release=21`），产物是 21 字节码 |
+| 构建 | Maven 3.10+，**JDK 21**（本机验证：`D:\java21`，Azul Zulu 21.0.12.1） |
+| 产物 | 自包含 fat jar，约 1.9 MB，内嵌库已 relocate 到 `com.ft.radsurvival.lib.*` |
+| 测试规模 | 主工程 **408 条**（纯内核 + MockBukkit 集成）+ 更新器 **41 条**，全绿、无跳过 |
 | NMS | **零依赖**（纯 Bukkit/Paper API） |
 
 **一句话架构**：`config` 解析并校验 → `core` 七单例承载全部纯逻辑 → `RadiationTask` 每
@@ -78,6 +78,11 @@ com.ft.radsurvival
 │   ├── DustItemFactory    物品构建 + PDC 档位标识 + 档位反查
 │   ├── DustCraftStructure 多方块结构判定（上铁砧 + 中发射器 + 下铁块）★只读纯函数，无状态
 │   └── DustCraftGui       ★ 合成界面与触发（木棍右键铁砧 / 容器使用约束）
+├── compat/                ★ 第三方插件兼容（v1.6；全部「检测不到就旁路」）
+│   ├── LoginGate          登录宽限门：join 时刻 + API/时间双判据 → 冻结结算
+│   ├── AuthBackend        登录后端抽象（Boolean 三态：true/false/无法判定）
+│   ├── AuthMeBackend      AuthMe v3 API 反射（★必须用对方插件的类加载器）
+│   └── ShopGuard          箱子商店识别（装了商店插件 + 容器挂牌 → 让出容器限制）
 ├── feedback/              表现层
 │   ├── FeedbackService     HUD 双条 / 阶段播报 / 粒子音效 / BossBar（兼作受击监听器）
 │   ├── HudRenderer         纯字符串渲染（等级条 / 腐蚀条 / ◆抗尘 标记，可纯单测）
@@ -98,6 +103,23 @@ com.ft.radsurvival
     ├── CorrosionStageChangeEvent 腐蚀阶段跳变广播
     └── RadSurvivalApi            只读者门面
 ```
+
+```
+updater/                     独立 Maven 工程（artifactId radsurvival-updater，产物 RadSurvivalUpdater.jar）
+├── pom.xml                  不并进根聚合：根工程的单模块构建与所有文档命令保持原样
+└── src/main/java/com/ft/radsurvival/updater
+    ├── UpdaterPlugin        入口：读配置、定时检查、注册 /radupdate（不热加载、不自动重启）
+    ├── UpdaterCommand       /radupdate status|check|update
+    ├── UpdateService        ★ 全部决策逻辑（无 Bukkit 依赖，可纯单测）
+    ├── ReleaseSource        发布来源接口 + Github 实现（ETag 条件请求）
+    ├── Release / ReleaseVersion  发布与版本号（日期式与语义化各自比较）
+    ├── JarVerifier          ★ 两道防线：SHA-256 + jar 内 plugin.yml 身份；原子替换
+    └── UpdaterConfig        扁平 key: value 配置（故意不引 YAML 库）
+```
+
+> **为什么更新器单独一个工程**：它是**另一个插件**（`plugin.yml` 名字、生命周期、
+> 依赖面都不同），塞进主工程会让「一个 jar 通吃服务端」的产物里混进第二份 `plugin.yml`。
+> 根工程仍是单模块，`mvn -B clean package` 的行为不变。
 
 > `DustCraftGui` 虽在 `item/` 包，但它实现了 `Listener` 并注册进 HandlerList，
 > 所以那「7 个监听器」= `listener/` 里 4 个 + `FeedbackService` + `item/DustCraftGui` + `AntiDustListener`。
@@ -306,18 +328,27 @@ Bukkit 的 `DamageCause.CUSTOM` **无法反查来源**，而 `/damage <p> 10 min
 ```
 src/test/java/com/ft/radsurvival/
 ├── config/    PluginConfigValidation 等（纯 Java，无需服务器）
-├── core/      RadiationMath / DayNight / Armor / Corrosion / SunExposure / DustImmunity（纯内核）
+├── core/      RadiationMath / DayNight / Armor / Corrosion / SunExposure / DustImmunity / MinecraftVersion（纯内核）
 ├── feedback/  HudRenderer 纯函数
 ├── listener/  SunRadiationListenerTest（伤害通道归因纯内核）
+├── compat/    LoginGate / AuthMeBackend（隔离类加载器）/ ShopGuard —— v1.6 插件兼容
+├── placeholder/ RadSurvivalExpansionTest（PAPI 是 provided，天然在测试类路径上）
 └── mockbukkit/ 集成测试（MockBukkit 4.116.3，包 org.mockbukkit.mockbukkit）
 ```
 
 ```powershell
 $env:JAVA_HOME='D:\java21'
 $env:MAVEN_OPTS='-Duser.language=en -Dfile.encoding=UTF-8'   # 避免 GBK 下中文编译错误
-mvn -B clean package            # 全量（333 条）
+mvn -B clean package            # 全量（408 条）
 mvn -B test -Dtest=RadCommandMockBukkitTest   # 单类
+
+# v1.7 起：前向兼容编译守卫（用 26.4.1 的 API 再编一遍，只编译、不发布）
+$env:JAVA_HOME='D:\java25'
+mvn -B -Platest-api -DskipTests compile
 ```
+
+> **两条编译路径都必须绿**：基线编译保证「在老服上不缺方法」，前向编译保证
+> 「在新服上没被删接口」。只跑其中一条会漏掉一半的版本漂移。
 
 ### 8.2 MockBukkit 的已知限制与应对
 
@@ -378,18 +409,32 @@ mvn -B test -Dtest=RadCommandMockBukkitTest   # 单类
   但实际永不执行，那它比没有更糟——后来者会相信它。因此文档里描述防御分支时，
   请写明验证**达到哪一层**（单测/集成/真机），不要一律写「已验证」。
 
-### 8.4 测试分布（v1.4.1，共 333 条）
+### 8.4 测试分布（v1.7，主工程共 408 条）
 
 按包实测（`mvn -B clean package` 的 Surefire 汇总；**须在 JDK 21 下跑**，见 §12）：
 
 | 包 | 条数 | 内容 | 特点 |
 |---|---|---|---|
-| `mockbukkit/` | 142 | `RadiationTask` / 命令层 / 事件链 / reload / 会话生命周期 / 抗尘埃药全链路 / `Support` / 品牌接线 | 生产代码路径，除注入缝外不 mock |
-| `core/` | 99 | `RadiationMath`（纯函数）、`DayNightProvider`、`ArmorCalculator`、`CorrosionMeter`、`SunExposureChecker`（**含 v1.3 列键 + v1.3.2 负 Y 回归**）、`DustImmunity`、`ServerBrand`（v1.4 识别与防御方向，含隔离类加载验证）、`SurvivalBudgetRegressionTest` | 最快、最该优先扩充 |
+| `mockbukkit/` | 148 | `RadiationTask` / 命令层 / 事件链 / reload / 会话生命周期 / 抗尘埃药全链路 / 登录门结算 / 商店接线 / `Support` / 品牌接线 | 生产代码路径，除注入缝外不 mock |
+| `core/` | 137 | `RadiationMath`（纯函数）、`DayNightProvider`、`ArmorCalculator`、`CorrosionMeter`、`SunExposureChecker`（**含 v1.3 列键 + v1.3.2 负 Y 回归**）、`DustImmunity`、`ServerBrand`（含隔离类加载验证）、`MinecraftVersion`（v1.6 版本比较 + **v1.7 的 26.4/26.4.1 两端**）、`SurvivalBudgetRegressionTest` | 最快、最该优先扩充 |
 | `config/` | 60 | `PluginConfigValidationTest`、`PluginConfigFeedbackValidationTest` | 纯 Java，无需服务器；**新增配置键必须在这里加校验断言** |
 | `command/` | 13 | `CommandOutputWidthTest`（显示宽度/对齐） | 命令包此前零测试，v1.3.1 补齐 |
+| `compat/` | 22 | `LoginGate`（双判据/上限/生命周期）、`AuthMeBackend`（**隔离类加载器正反断言**）、`ShopGuard`（挂牌识别） | v1.6；「检测不到就旁路」的旁路路径也要测 |
+| `placeholder/` | 9 | `RadSurvivalExpansion`（标识符/各占位符/未知参数/null params） | v1.6；PAPI 是 provided，天然在测试类路径 |
 | `feedback/` | 11 | `HudRendererTest`（纯字符串渲染） | 新宽字符要进 `WIDE_SYMBOLS` |
 | `listener/` | 8 | `SunRadiationListenerTest`（伤害通道归因纯内核） | `classify` 四条件 |
+
+**更新器（独立工程 `updater/`，共 41 条）**：
+
+| 类 | 条数 | 内容 |
+|---|---|---|
+| `UpdateServiceTest` | 17 | 决策逻辑全分支（含 FakeSource）：首装/升级/不降级/校验和不符/插件名不符/内容版本错位/草稿/无资产/304/网络失败/仅检查模式/幂等/**304 且缺 jar 时丢 ETag 重问** |
+| `JarVerifierTest` | 9 | SHA-256 格式与已知向量、`sha256sum` 三种写法、身份读取（`plugin.yml`/`paper-plugin.yml`/非插件/坏 zip）、安装与 `.bak` |
+| `UpdaterConfigTest` | 8 | 默认值、引号与行内注释、未知键、类型错误、负间隔、**目录穿越拦截**、模板自洽（模板必须能解析回默认值且零告警） |
+| `ReleaseVersionTest` | 7 | `10 > 3`、跨天/跨月/跨年、两种编号规则不互比、无法解析返回 null |
+
+> 更新器的测试不依赖 Bukkit、不联网：`ReleaseSource` 是接口，测试用 `FakeSource` 穷举分支。
+> 这样「校验和不符时是否真的不动现有 jar」这种最关键的问题，才能在没有服务器的情况下被证明。
 
 > **判定类测试的两类盲区**（各被一个真实缺陷验证过）：
 >
@@ -416,7 +461,7 @@ mvn -B clean package -Plibraries-channel   # thin jar + plugin.yml libraries:（
 > 两步**自动执行**（push/PR 都会跑）；本清单保留给本地发版前的人工复核。
 
 1. `mvn -B clean package` → `Tests run: 333, Failures: 0, Errors: 0, Skipped: 0`
-2. 产物大小约 1.8 MB；jar 内 `com/ft/radsurvival/lib/*` ≥ 1259 项；
+2. 产物大小约 1.9 MB；jar 内 `com/ft/radsurvival/lib/*` ≥ 1259 项；
    `org/spongepowered/*`、`com/github/benmanes/*` **零泄漏**；
 3. 内嵌 `config.yml` 与 `src/main/resources/config.yml` **逐字节一致**；
 4. `plugin.yml` 无 `libraries:` 块（fat jar 口径），且 `version` == 发布构建号；
@@ -446,6 +491,11 @@ mvn -B clean package -Plibraries-channel   # thin jar + plugin.yml libraries:（
 | **`CommandOutput.percent` 收的是比例** | 传 `0.72` 输出 `72%`；早期误乘 100 导致 `/rad status` 印出 `7200%`（测试抓到） |
 | **原版 `USE_COOLDOWN` 不能写在自定义药水上** | 它的冷却分组是原版共享的，写进去会和原版食物/药水互相卡冷却。冷却靠取消 `PlayerItemConsumeEvent`（取消不掉物品）自管 |
 | **构建混淆（ProGuard）** | **不可行，已放弃**，详见下节 |
+| **插件类加载器互不可见（v1.6 踩坑）** | 读别的插件的类**不能**用 `Class.forName`（只查自己的加载器，永远 `ClassNotFoundException`）。必须拿对方 `Plugin` 实例的 `getClass().getClassLoader()`。回归测试 `AuthMeBackendTest` 用隔离 `URLClassLoader` 同时钉住「对方能找到 / 自己找不到」 |
+| **`api-version` 只是下限（v1.6）** | 它无法表达上限；26.4.1 之上只能告警不能拒绝。服务端在加载前比较，低于下限时插件代码一行都跑不到 |
+| **26.x 的服务端类文件是 v69（v1.6）** | `-Platest-api` 前向编译必须用 JDK 25，且只能当**编译期守卫**；发布产物永远按 1.21.11 基线 + `--release 21` 编译 |
+| **MockBukkit 构造不出 `InventoryClickEvent`（v1.6 踩坑）** | `SimpleInventoryView#convertSlot` 未实现，抛 `UnimplementedOperationException`（表现为测试被 skip）。测「点击是否被拦」只能把判定抽成可调用的只读方法（如 `DustCraftGui#restrictsContainer`），事件回调与测试共用同一行判断 |
+| **PowerShell 5.1 + 无 BOM 的 UTF-8 脚本** | 含中文的 `.ps1` 若存成无 BOM UTF-8，5.1 按 ANSI 读 → 一堆 `Unexpected token`。`run-smoke.ps1` 等脚本必须带 BOM |
 
 ### 10.1 为什么不做混淆（重要，勿重复尝试）
 
@@ -893,6 +943,76 @@ ACCEPTANCE §M 与 ADVANCED §12.1 的支持矩阵表与此严格一致。
 > 只要把 `validate` 改回带环校验就会立刻变红（我在改夹具时正是靠它确认原木环真的不再参与判定）。
 > 这与 §8.3「回归钉子必须反向验证」的要求**不等价**，文档里不要混为一谈。
 
+### 10.10 v1.7 上端升到 26.4.1 + 更新器（本轮踩坑）
+
+**① 26.4 改了一个同名方法的参数类型，两种写法无法同时编译**
+
+`Consumable.Builder#sound(...)`：1.21.11 与 26.3 都是 `sound(net.kyori.adventure.key.Key)`，
+26.4 起变成 `sound(org.bukkit.Sound)`。**方法名没变、参数类型变了**，于是
+
+- 按 1.21.11 写 `sound(Key.key("minecraft:..."))` → 26.4 前向编译报
+  `incompatible types: Key cannot be converted to Sound`；
+- 按 26.4.1 写 `sound(Sound.ENTITY_GENERIC_DRINK)` → 1.21.11 基线编译立刻报同一句反向错误。
+
+这不是「加个重载就好」，是**两端 API 不可通约**。做法是签名探针 + 反射：
+
+```java
+if (trySound(builder, Key.class, Key.key("minecraft:" + soundKey))) return;
+if (trySound(builder, Sound.class, Sound.valueOf("ENTITY_GENERIC_DRINK"))) return;
+// 两条都不成立 → 只警告一次，降级为原版默认音效
+```
+
+`Sound.valueOf(String)` 这个**静态查表**方法三段版本都有，所以参数可以正常构造；
+被反射的只有 `sound(...)` 这一次调用。探针工具 `tools/probe-consumable-sound.java`
+可离线打印每个版本实际存在的签名（见 ACCEPTANCE §P）。
+
+> **教训**：前向编译守卫抓到的是「编译级」漂移。同名不同参这类改动，只能靠
+> 「上端也编一遍」发现——只在 1.21.11 上构建、真机跑 26.4 时才会炸在运行期，
+> 而那时报的是 `NoSuchMethodError`，比编译错误难查得多。
+
+**② 26.4 与 26.4.1 是两条并行发布线，不是「26.4 的补丁」**
+
+`fill.papermc.io` 上 `26.4` 停在 build 71（ALPHA），`26.4.1` 从 build 94 起（BETA）。
+所以 `MAX` 取 **26.4.1**，而不是 26.4——否则「26.4.1 也在 26.4 线上」这个事实会让
+上端判定错位。两个端点都做了真机冒烟，日志都打印「已验证区间内」。
+
+**③ 更新器最大的坑：把「看起来能用」当成「能用」**
+
+更新器的诱惑是把下载的 jar 直接覆盖进 `plugins/` 然后热加载。这条路
+**在 Paper 1.20.5+ 之后基本不可行**（插件装载管线重写，`PluginRemapper` 会缓存
+`.paper-remapped/`）。真做出来的是「这次恰好成功、下次莫名失败」的东西。所以：
+
+- 只搬文件，**不热加载**、**不自动重启**，装完明确打印「重启后生效」；
+- 下载 → 临时文件 → SHA-256 → 读 `plugin.yml` 验 `name`/`version` → `ATOMIC_MOVE`；
+  任何一步失败都**不动现有 jar**（留 `plugins/RadSurvival.jar.bak` 可回滚）；
+- 版本号只比数值：`2026-12-31-10` 必须大于 `2026-12-31-3`。按字符串比会得出
+  「10 < 3」→ 永远认为已是最新 → **静默不工作**，这是最难查的一类故障。
+
+**④ `plugin.yml` 里的 `${project.version}` 不加过滤会原样进 jar**
+
+更新器工程新建时漏了 `<resources><filtering>true</filtering></resources>`，
+真机日志直接显示 `RadSurvivalUpdater (${project.version})`。主工程早有这条配置，
+新工程要单独加——**新工程的第一件事是把「已在主工程验证过的构建配置」抄全**。
+
+**⑤ 资产下载超时：120s 不够，且一次失败会白等一整个周期**
+
+真机验证时遇到 `下载或安装失败：request timed out`——1.8 MB 的 jar 在抖动链路上
+跑了 122 秒撞上请求超时。改为**资产下载单独 300s 超时 + 失败重试一次**（API 元数据请求
+仍是短超时，它不该占着线程）。这类参数只有真机跑才会暴露：单测里的假来源永远秒回。
+
+**⑥ 跑完前向编译后，基线构建必须 `clean`**
+
+`mvn -Platest-api compile` 会把 `target/classes` 编成 **v69** 字节码；紧接着跑
+`mvn package -DskipTests`（不带 `clean`）时，JDK 21 的 javac 读不了这些类，报一片
+`cannot access com.ft.radsurvival.core.X`（真正的根因在下一行：class file has wrong version 69.0）。
+**两条编译路径之间一律 `clean`**；CI 里 "Restore JDK 21 and rebuild" 那一步也是 `clean package`。
+
+**⑦ 本机验证时 HTTPS 报 `PKIX path building failed`**
+
+不是代码问题：JVM 信任库不含环境的 TLS 拦截根证书。验证时临时加
+`-Djavax.net.ssl.trustStoreType=WINDOWS-ROOT` 让 JVM 使用 Windows 证书存储即可。
+**这类环境问题必须写进文档**，否则服主遇到只会以为是插件坏了。
+
 ---
 
 ## 11. 后续方向（plan.md 文末候选）
@@ -912,7 +1032,7 @@ ACCEPTANCE §M 与 ADVANCED §12.1 的支持矩阵表与此严格一致。
 **明确放弃**；v1.1 判定链路加固已完成；v1.2 护甲削弱 + 抗尘埃药已完成；
 v1.3 露天判定稳定性修复已完成；v1.3.1 全量缺陷排查（17 项）已完成；
 **v1.3.2 负 Y 露天判定漏判修复已完成**；**v1.4.0 品牌识别与防御分支已完成（332 条测试全绿）**；
-**v1.4.1 制药台结构改为竖列三格已完成（333 条测试全绿）**；
+**v1.7 版本区间上移到 1.21.11–26.4.1、新增 `updater/` 自动更新器已完成（主工程 408 条 + 更新器 41 条全绿）**；
 CI/CD 自动发行已上线（`RadSurvival-<年>-<月>-<日>-<序号>.jar`）。
 
 **产物从哪里拿**：CI/CD 上线后**以 Release 为准**，不要再用本地目录当发布源。
@@ -926,7 +1046,7 @@ GitHub Releases（唯一发布源）
 `test-server/`（单服验收）与 `test-servers/`（跨分支冒烟，v1.4 新增）都**不入库**，
 验证脚本在 [tools/](tools/) 与 [test-servers/](test-servers/)。
 
-**接手后第一件事**：跑一次 `mvn -B clean package` 确认 333 条全绿。
+**接手后第一件事**：跑一次 `mvn -B clean package` 确认 408 条全绿；再跑一次 `-Platest-api` 前向编译（JDK 25）；最后跑 `mvn -B -f updater/pom.xml package` 确认 41 条。
 
 > ⚠️ **必须用 JDK 21**：本机若默认 JDK 是 25，MockBukkit 的 127 条用例会以
 > `NullPointerException: No jar file selected` 全体报错（`MockBukkitConfiguredPluginClassLoader`
@@ -1077,7 +1197,7 @@ GitHub Releases（唯一发布源）
 - **背景**：Paper 的 `libraries:` 走 `maven-central.storage-download.googleapis.com`，
   本环境被重置 → `Error resolving libraries` → 插件**直接拒载**。
 - **选择**：默认 fat jar，Caffeine/Configurate 等 relocate 到 `com.ft.radsurvival.lib.*`。
-- **代价**：产物 ~1.8 MB。
+- **代价**：产物 ~1.9 MB。
 - **推翻条件**：目标服务器环境能稳定访问该镜像，且希望减小下载体积 → 用 `-Plibraries-channel`。
 
 ### ADR-6 抗尘埃药用「原版基底 + PDC」，不造新物品（v1.2）
@@ -1139,7 +1259,7 @@ GitHub Releases（唯一发布源）
    替换后 `grep` 一遍形似端口或坐标的结果（见 §10.5 ⑤）。
 7. **改缓存/判定逻辑 → 同步 §3.1 与 §10.6**，并在测试里覆盖「同一位置、参数变化」的维度
    （v1.3 的教训：固定参数的测试套件查不出键维度错误）。
-8. **文档里的测试条数以 `mvn` 实际输出为准**：当前 333 条。改完测试务必同步本文 §8.4、
+8. **文档里的测试条数以 `mvn` 实际输出（Surefire 汇总）为准**：当前主工程 408 条、更新器 41 条。
    发布检查单、ADVANCED §2.3 与 ACCEPTANCE 对应小节——历史上这里就漂移过（265 vs 267）。
 9. **★ 写「已验证」时必须写明验证层级**（v1.4 新增）。同一个词在不同层级含义完全不同：
 
