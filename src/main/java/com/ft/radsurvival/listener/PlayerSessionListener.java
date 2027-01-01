@@ -59,6 +59,12 @@ public final class PlayerSessionListener implements Listener {
             return; // 插件未启用/校验失败：无服务可接线
         }
         services.radiationTask().registerPlayer(event.getPlayer());
+        // v1.6：登记登录宽限起点（装了 AuthMe/nLogin 这类插件时，玩家「已连接、未验证」
+        // 期间不该被日晒结算——详见 compat/LoginGate 的类注释）。
+        var gate = plugin.loginGate();
+        if (gate != null) {
+            gate.onJoin(event.getPlayer());
+        }
     }
 
     @EventHandler(ignoreCancelled = false)
@@ -68,6 +74,10 @@ public final class PlayerSessionListener implements Listener {
             return;
         }
         Player player = event.getPlayer();
+        var gate = plugin.loginGate();
+        if (gate != null) {
+            gate.onQuit(player); // v1.6：清登录宽限登记，避免 UUID 表无界增长
+        }
         CorrosionMeter meter = services.corrosionMeter();
         meter.saveToPlayer(player);      // ① 写回 PDC（player.dat 随退出落盘）
         meter.forget(player.getUniqueId()); // ② 清内存权威值与阶段基线（firstWarnSeen 保留，M2a 口径）

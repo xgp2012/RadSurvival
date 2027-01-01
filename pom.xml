@@ -16,6 +16,13 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     <maven.compiler.release>21</maven.compiler.release>
+    <!-- 编译基线 = 支持区间的最低端（1.21.11）。
+         兼容区间的铁律：**按最低端 API 编译，产物才能在区间内全段运行**。
+         反向（按 26.4.1 编译）会在 1.21.11 上炸 NoSuchMethodError，且 26.x 的 API 类
+         是 Java 25 class 文件，release 21 读不了。
+         前向校验（26.4.1）用 -Platest-api 单独跑，只验证「源码仍能对着最新 API 编译」，
+         那不是发布产物。 -->
+    <paper.api.version>1.21.11-R0.1-SNAPSHOT</paper.api.version>
     <!-- 默认构建产出自包含 fat jar（plan.md §6 预案落地）：
          实测 Paper 的 libraries: 运行期下载走 maven-central.storage-download.googleapis.com，
          本环境连接被重置 → Error resolving libraries → 插件直接加载失败。
@@ -55,7 +62,7 @@
     <dependency>
       <groupId>io.papermc.paper</groupId>
       <artifactId>paper-api</artifactId>
-      <version>1.21.11-R0.1-SNAPSHOT</version>
+      <version>${paper.api.version}</version>
       <scope>provided</scope>
     </dependency>
 
@@ -103,10 +110,23 @@
       <version>3.26.3</version>
       <scope>test</scope>
     </dependency>
-    <!-- MockBukkit（§5.2）：首选 com.github.seeseemelk:MockBukkit-v1.21:3.133.2 实测在
-         paper-api 1.21.11 下崩溃（mock() 初始化内部方块/材质标签表引用 1.21.1 已移除的
-         minecraft:chain 等条目 → InternalTagMisconfigurationException），
-         按其后继坐标（同项目 4.x 迁移产物，2026-08 发布、跟踪 1.21.x 现行 API）替换。
+    <!-- 注：PlaceholderAPI / ProtocolLib 是 provided scope，Maven 语义下它们本来就在
+         **测试类路径**上（provided = compile + test，只是不打进产物）。因此
+         placeholder/RadSurvivalExpansion 可以直接在单测里实例化、对着真实 PAPI API
+         验证标识符/占位符取值/未知参数返回 null——不需要再加一条 test 依赖。 -->
+    <!-- MockBukkit（§5.2）：**必须与编译基线 paper-api 版本严格对应**。
+         它把「构建时对照的 paper-api 版本」写死进 BuildParameters，启动时逐条
+         Material.valueOf 载入材质标签表：版本不对齐即抛
+         IncompatiblePaperVersionException（典型报错 No enum constant
+         org.bukkit.Material.COPPER_AXE —— 那是 1.21.9+ 才有的材质）。
+
+         实测对应关系（直接读各版本 jar 的 BuildParameters.class 得出，不靠猜）：
+           4.90.0 ~ 4.93.0 → 1.21.8
+           4.94.0          → 1.21.10
+           4.100.0 及以上   → 1.21.11   ← 当前选用 4.116.3（与 paper.api.version 一致）
+         换 paper-api 基线时必须同步换这里的版本号，否则 mockbukkit/ 包（142 条）
+         会在 setUp 阶段集体报版本不匹配。
+
          排除其 junit-jupiter-api 6.x 传递依赖：测试运行时统一钉在本工程 JUnit 5.11.4。 -->
     <dependency>
       <groupId>org.mockbukkit.mockbukkit</groupId>
@@ -150,7 +170,9 @@
         <artifactId>maven-compiler-plugin</artifactId>
         <version>3.13.0</version>
         <configuration>
-          <release>21</release>
+          <!-- 用属性而不是写死 21：latest-api profile 需要 25，
+               写死会让 profile 里的 maven.compiler.release 静默失效（插件配置优先级高于属性）。 -->
+          <release>${maven.compiler.release}</release>
           <encoding>UTF-8</encoding>
         </configuration>
       </plugin>
@@ -237,6 +259,20 @@
   </build>
 
   <profiles>
+    <!-- 前向兼容校验（不是发布产物）：用最新的 paper-api 再编译一遍源码，
+         确认我们只用了「两端都还在」的 API，防止某天 26.x 删掉我们正在用的方法
+         而发布流程毫无察觉。
+         用法（必须 JDK 25，26.x 的 API 类是 class 文件 v69）：
+           $env:JAVA_HOME='D:\java25'; mvn -B -Platest-api -DskipTests clean compile
+         注意：此 profile 只跑 compile，不跑测试（MockBukkit 4.x 绑 1.21.x 语义）。 -->
+    <profile>
+      <id>latest-api</id>
+      <properties>
+        <paper.api.version>26.4.1.build.94-beta</paper.api.version>
+        <maven.compiler.release>25</maven.compiler.release>
+      </properties>
+    </profile>
+
     <!-- CI 发布用：把 plugin.yml 里的 ${project.version} 覆盖成与发布文件名一致的构建号
          （例：RadSurvival-2026-10-25-3.jar → plugin.yml version: 2026-10-25-3）。
          本地不激活，README 里 `mvn -B clean package` 的结果与既往一致。

@@ -54,11 +54,30 @@ public final class RadSurvivalExpansion extends PlaceholderExpansion {
     }
 
     /**
+     * 不声明「必须依赖某个插件」：本 expansion 只读自己的数据，PAPI 之外的依赖一个都不需要。
+     *
+     * <p>返回 null 是 PAPI 的「无要求」语义。若这里写 {@code "RadSurvival"}，PAPI 会把它当成
+     * 「宿主插件」并据此决定能否注册——一旦插件名被改（或服主用了自己 fork 的名字），
+     * 占位符会静默消失，而 {@link PlaceholderBridge} 侧只能看到「注册失败」。</p>
+     */
+    @Override
+    public String getRequiredPlugin() {
+        return null;
+    }
+
+    /**
      * 解析入口（PAPI 标准形态）：params 为 {@code radsurvival_<name>} 去前缀段。
      * 未知参数返回 null（PAPI 惯例 = 占位符不响应）。
+     *
+     * <p><b>v1.6 加固</b>：{@code params} 可能为 null（服主写了裸 {@code %radsurvival_%}，
+     * 或某些计分板插件传空段），旧实现直接 {@code params.toLowerCase} 会抛 NPE——而 PAPI 对
+     * expansion 抛出的异常通常只记一条 warning，占位符从此变成「时好时坏」。这里按未知参数处理。</p>
      */
     @Override
     public String onRequest(OfflinePlayer offlinePlayer, String params) {
+        if (params == null || params.isBlank()) {
+            return null; // 裸占位符 / 空参数：不响应，不抛异常
+        }
         if (offlinePlayer == null || !offlinePlayer.isOnline()) {
             return ""; // 占位符仅对在线玩家有意义（状态镜像/腐蚀均为在线口径）
         }
@@ -75,8 +94,29 @@ public final class RadSurvivalExpansion extends PlaceholderExpansion {
                     com.ft.radsurvival.feedback.HudRenderer
                             .corrosionDisplayPercent(api.getCorrosion(player)));
             // v1.2 抗尘埃药免疫窗口：给计分板/计时器插件用（未免疫时为 0）
-            case "dust" -> String.valueOf(api.getImmunityRemainingSeconds(player));
+            case "dust", "immune" -> String.valueOf(api.getImmunityRemainingSeconds(player));
+            // v1.6：腐蚀阶段（none/warn/danger）+ 登录宽限状态，给计分板/菜单插件用
+            case "stage" -> corrosionStage(api.getCorrosion(player));
+            case "login_pending" -> {
+                var gate = plugin.loginGate();
+                yield gate != null && gate.isPending(player) ? "1" : "0";
+            }
             default -> null;
         };
+    }
+
+    /** 腐蚀值 → 阶段名（阈值取自当前配置，与 HUD/播报同一口径）。 */
+    private String corrosionStage(double corrosion) {
+        com.ft.radsurvival.config.PluginConfig cfg = plugin.config();
+        if (cfg == null || !cfg.corrosion().enabled()) {
+            return "none";
+        }
+        if (corrosion >= cfg.corrosion().stageDanger()) {
+            return "danger";
+        }
+        if (corrosion >= cfg.corrosion().stageWarn()) {
+            return "warn";
+        }
+        return "none";
     }
 }

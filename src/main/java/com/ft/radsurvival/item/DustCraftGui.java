@@ -76,9 +76,26 @@ public final class DustCraftGui implements Listener {
      */
     private volatile DustItemFactory items;
 
+    /**
+     * v1.6：箱子商店兼容守卫（{@code compat/ShopGuard}）。
+     *
+     * <p>非 final：{@code /rad reload} 会按新配置重建（{@code anti_dust.skip-shop-containers}
+     * 与商店插件探测结果都可能变）。为 null 时等价于「不做商店让出」。</p>
+     */
+    private volatile com.ft.radsurvival.compat.ShopGuard shopGuard;
+
     public DustCraftGui(RadSurvivalPlugin plugin, DustItemFactory items) {
         this.plugin = plugin;
         this.items = items;
+    }
+
+    /**
+     * v1.6：注入/替换箱子商店守卫（onEnable 与 reload 各调用一次）。
+     *
+     * @param guard 守卫实例；null = 关闭商店让出（等价的旧行为）
+     */
+    public void rebindShopGuard(com.ft.radsurvival.compat.ShopGuard guard) {
+        this.shopGuard = guard;
     }
 
     /**
@@ -586,8 +603,26 @@ public final class DustCraftGui implements Listener {
      *       忽然「卡住不让放东西」——后者对服主的表现是「插件坏了一半」。</li>
      * </ol>
      */
-    private static boolean restrictable(Block core) {
+    /**
+     * 该容器此刻是否受「制药台」使用限制约束（只收农作物 / 漏斗禁入）。
+     *
+     * <p>公开出来只为可测性：{@code InventoryClickEvent} 在 MockBukkit 里构造不出来
+     * （{@code SimpleInventoryView#convertSlot} 未实现），若判定逻辑只藏在事件回调里，
+     * 「商店容器是否真的被让出」就只能靠肉眼看真服。真正会改变玩家行为的仍然是
+     * {@code onInventoryClick}/{@code onInventoryDrag}/{@code onHopperMove}。</p>
+     */
+    public boolean restrictsContainer(Block core) {
+        return restrictable(core);
+    }
+
+    private boolean restrictable(Block core) {
         if (core == null) {
+            return false;
+        }
+        // v1.6：这个容器是别人家的商店（挂了牌子 + 服务器装了箱子商店插件）→ 让出，
+        // 绝不拦商店的物品流动（详见 compat/ShopGuard 的类注释）。
+        com.ft.radsurvival.compat.ShopGuard guard = this.shopGuard;
+        if (guard != null && guard.isShopContainer(core)) {
             return false;
         }
         try {

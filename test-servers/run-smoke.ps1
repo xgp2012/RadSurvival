@@ -1,4 +1,4 @@
-# RadSurvival 跨服务端极简冒烟测试
+﻿# RadSurvival 跨服务端极简冒烟测试
 #
 # 回答四个问题（每服独立目录、独立端口、独立 JVM，互不干扰）：
 #   1. 插件能不能在这个分支上加载 / 会不会被我们的防御分支拒绝？
@@ -29,16 +29,32 @@ $javaExe = Join-Path $javaHome 'bin\java.exe'
 
 # 每服端口分配（避开已在用的 25565/25764 —— 那是 test-server 的口径）
 $portMap = @{
-    paper  = @{ Game = 25570; Rcon = 25770 }
-    leaf   = @{ Game = 25571; Rcon = 25771 }
-    purpur = @{ Game = 25572; Rcon = 25772 }
-    folia  = @{ Game = 25573; Rcon = 25773 }
+    paper    = @{ Game = 25570; Rcon = 25770 }
+    leaf     = @{ Game = 25571; Rcon = 25771 }
+    purpur   = @{ Game = 25572; Rcon = 25772 }
+    folia    = @{ Game = 25573; Rcon = 25773 }
+    # v1.6：支持区间上端。26.x 是日历版本号，与 1.21.x 不是同一套编号。
+    paper263 = @{ Game = 25575; Rcon = 25775 }
+    # v1.7：上端上移到 26.4.1；26.4 与其补丁同属一条线，两个都留着以便区分「线内补丁」与「跨线」。
+    paper2641 = @{ Game = 25576; Rcon = 25776 }
+    paper264  = @{ Game = 25577; Rcon = 25777 }
 }
 $jarMap = @{
-    paper  = 'paper-1.21.11-132.jar'
-    leaf   = 'leaf-1.21.11-179.jar'
-    purpur = 'purpur-1.21.11-2568.jar'
-    folia  = 'folia-1.21.11-14.jar'
+    paper    = 'paper-1.21.11-132.jar'
+    leaf     = 'leaf-1.21.11-179.jar'
+    purpur   = 'purpur-1.21.11-2568.jar'
+    folia    = 'folia-1.21.11-14.jar'
+    paper263 = 'paper-26.3-259.jar'
+    paper2641 = 'paper-26.4.1-94.jar'
+    paper264  = 'paper-26.4-71.jar'
+}
+# 每服 JDK：Paper 26.x 的类文件是 v69，最低 Java 25；1.21.11 用 Java 21。
+# 这是本脚本唯一「按服务端换运行环境」的地方——不要图省事全改成 JDK 25，
+# 那会让 1.21.11 的验证脱离「最低运行环境」这个前提。
+$javaMap = @{
+    paper263  = 'D:\java25'
+    paper264  = 'D:\java25'
+    paper2641 = 'D:\java25'
 }
 
 $pluginJar = Join-Path $root '..\target\RadSurvival.jar'
@@ -84,6 +100,10 @@ function Test-OneServer {
 
     $jar = $jarMap[$Name]
     if (-not $jar) { throw "未知服务端：$Name" }
+    # 该服专用 JDK（缺省回落到 -javaHome / $JAVA_HOME / D:\java21）
+    $serverJavaHome = if ($javaMap.ContainsKey($Name)) { $javaMap[$Name] } else { $javaHome }
+    $serverJavaExe = Join-Path $serverJavaHome 'bin\java.exe'
+    if (-not (Test-Path $serverJavaExe)) { return [pscustomobject]@{ Server=$Name; Status='SKIP'; Detail="缺少 JDK：$serverJavaExe" } }
     $dir = Join-Path $root $Name
     $jarPath = Join-Path $dir $jar
     if (-not (Test-Path $jarPath)) { return [pscustomobject]@{ Server=$Name; Status='SKIP'; Detail="缺少 jar：$jar" } }
@@ -127,7 +147,7 @@ function Test-OneServer {
         '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8',
         '-jar', $jarPath, 'nogui'
     )
-    $proc = Start-Process -FilePath $javaExe -ArgumentList $args -WorkingDirectory $dir `
+    $proc = Start-Process -FilePath $serverJavaExe -ArgumentList $args -WorkingDirectory $dir `
         -RedirectStandardOutput $logFile -RedirectStandardError (Join-Path $dir 'smoke-stderr.log') `
         -PassThru -WindowStyle Hidden
 
@@ -186,7 +206,7 @@ function Test-OneServer {
 }
 
 # ---------------- main
-if ($Server -contains 'all') { $Server = @('paper','leaf','purpur','folia') }
+if ($Server -contains 'all') { $Server = @('paper','leaf','purpur','folia','paper263','paper2641','paper264') }
 $all = foreach ($s in $Server) { Test-OneServer -Name $s }
 
 $all | Format-Table Server, Status, Brand, Detail -AutoSize -Wrap

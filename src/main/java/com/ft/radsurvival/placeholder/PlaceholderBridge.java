@@ -44,7 +44,7 @@ public final class PlaceholderBridge {
             if (ok) {
                 registered = expansion;
                 plugin.getLogger().info("PlaceholderAPI 已检测到：注册 %radsurvival_*% 占位符"
-                        + "（exposure/reduction/timemul/corrosion）。");
+                        + "（exposure/reduction/timemul/corrosion/dust 或 immune/stage/login_pending）。");
             } else {
                 plugin.getLogger().warning("PlaceholderAPI expansion 注册失败（不影响核心功能）。");
             }

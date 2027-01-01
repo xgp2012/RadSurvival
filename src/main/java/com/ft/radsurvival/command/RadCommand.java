@@ -24,6 +24,7 @@ import com.ft.radsurvival.core.RadiationTask;
 import com.ft.radsurvival.core.RadiationTask.RoundOutcome;
 import com.ft.radsurvival.core.RadiationTask.RoundResult;
 import com.ft.radsurvival.core.ServerBrand;
+import com.ft.radsurvival.core.ServerVersionSupport;
 import com.ft.radsurvival.item.DustCraftGui;
 
 /**
@@ -318,9 +319,10 @@ public final class RadCommand implements CommandExecutor, TabCompleter {
     private void sendConsoleSummary(CommandSender sender, PluginConfig cfg, RadiationServices services) {
         PluginConfig.CorrosionConfig cor = cfg.corrosion();
         CommandOutput out = CommandOutput.of(sender,
-                "config", "platform", "corrosion", "online", "worlds", "tick-interval", "base-damage",
-                "night-multiplier", "require-on-ground", "smooth-transition", "enabled-worlds",
-                "dimensions", "async-scan");
+                "config", "platform", "server-version", "login-gate", "corrosion", "online", "worlds",
+                "tick-interval",
+                "base-damage", "night-multiplier", "require-on-ground", "smooth-transition",
+                "enabled-worlds", "dimensions", "async-scan");
 
         out.header("RadSurvival status · 控制台摘要");
         out.kv("config", "§7" + services.describeFlags());
@@ -330,6 +332,20 @@ public final class RadCommand implements CommandExecutor, TabCompleter {
                 ? "§8— §7（未识别或插件未启用）"
                 : "§e" + det.describe()
                         + (det.brand() == ServerBrand.Brand.UNKNOWN ? " §7（未实测分支，按 Paper 同面运行）" : ""));
+        // v1.5：版本自述——区间内打绿，越界打黄（越界不拒绝，只提示「未实测」）
+        ServerVersionSupport.Assessment ver = plugin.serverVersion();
+        out.kv("server-version", ver == null
+                ? "§8— §7（未识别或插件未启用）"
+                : (ver.band() == ServerVersionSupport.Band.TESTED ? "§a" : "§e") + ver.describe());
+        // v1.6：登录宽限门——装了登录插件时展示「检测到谁 / 有无公开 API / 宽限与上限」，
+        // 并给出当前被判为待登录的人数（0 且装了插件是正常态，玩家多半已登录完成）
+        com.ft.radsurvival.compat.LoginGate gate = plugin.loginGate();
+        if (gate == null) {
+            out.kv("login-gate", "§8— §7（未启用：配置 login_gate.enabled=false 或插件未启用）");
+        } else {
+            out.kv("login-gate", (gate.active() ? "§a" : "§7") + gate.describe()
+                    + (gate.active() ? " §8待登录 " + gate.pendingCount() + " 人" : ""));
+        }
         out.kv("tick-interval", "§e" + cfg.tickInterval()
                 + " §8（tick-interval= 结算间隔，≥20 = 无敌帧下限，§1.3）");
         out.kv("base-damage", "§e" + CommandOutput.fmt(cfg.baseDamage())

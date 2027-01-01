@@ -8,6 +8,10 @@ const zlib = require('zlib');
 const HOST = process.env.MC_HOST || '127.0.0.1';
 const PORT = Number(process.env.MC_PORT || 25565);
 const NAME = process.env.MC_NAME || 'RadTest';
+// 协议号必须与服务端一致，否则登录阶段就被踢（"Outdated client"）。
+// 从服务端 jar 里的 version.json 读 ground truth，不要猜：
+//   1.21.8 → 772    1.21.11 → 774    26.3 → 777
+const PROTOCOL = Number(process.env.MC_PROTOCOL || 772);
 
 // ---------------------------------------------------------------- varint / 读写
 function writeVarInt(value) {
@@ -76,7 +80,7 @@ sock.on('connect', () => {
   const port = Buffer.alloc(2);
   port.writeUInt16BE(PORT);
   // handshake + login：压缩未启用，直接写（长度前缀由 sendCompressed 的 threshold<0 分支加）
-  sendCompressed(packet(0x00, Buffer.concat([writeVarInt(774), host, port, writeVarInt(2)])));
+  sendCompressed(packet(0x00, Buffer.concat([writeVarInt(PROTOCOL), host, port, writeVarInt(2)])));
   const uuid = crypto.createHash('md5').update(`OfflinePlayer:${NAME}`).digest();
   uuid[6] = (uuid[6] & 0x0f) | 0x30;
   uuid[8] = (uuid[8] & 0x3f) | 0x80;
@@ -108,6 +112,7 @@ sock.on('data', (chunk) => {
 });
 
 function handlePacket(st, id, data) {
+  if (process.env.MC_DEBUG) log(`<- ${st} 0x${id.toString(16)} len=${data.length}`);
   if (st === 'login') {
     if (id === 0x03) { // set compression
       const t = readVarInt(data, 0);
@@ -115,8 +120,11 @@ function handlePacket(st, id, data) {
       log('compression enabled, threshold =', threshold);
       return;
     }
-    if (id === 0x02) { // login success → switch to configuration
+    if (id === 0x02) { // login success → 必须先回 LoginAcknowledged(0x03)，再进 configuration
       log('login success');
+      // 顺序错了就会被服务端当成 ServerboundHello 解码（实测报
+      // DecoderException: Failed to decode packet 'serverbound/minecraft:hello'）
+      sendCompressed(packet(0x03, Buffer.alloc(0)));
       state = 'config';
       // ClientInformation: language(utf) viewDistance(varint) chatVis(enum) chatColors(bool)
       //                    skinParts(byte) mainHand(enum) textFiltering(bool) allowListing(bool) particle(enum)
@@ -145,7 +153,11 @@ function handlePacket(st, id, data) {
     // serverbound 配置阶段包 id（1.21.11 实序）：0=client info 1=cookie 2=custom payload
     // 3=finish configuration 4=keep alive 5=pong 6=resource pack 7=select known packs
     // 8=custom click 9=accept code of conduct
-    if (id === 0x07) { // select known packs → 空列表
+    //
+    // clientbound 侧要注意：1.21.11 的 select_known_packs 是 0x0e（老版本是 0x07），
+    // 只认 0x07 会卡死在「收到 known_packs 但不回包」，服务端于是只发 keep_alive，
+    // 机器人永远停在 config 阶段（本文件历史上就是这么卡住的）。
+    if (id === 0x07 || id === 0x0e) { // select known packs（serverbound 0x07）→ 空列表
       sendCompressed(packet(0x07, writeVarInt(0)));
       return;
     }

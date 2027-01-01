@@ -109,6 +109,14 @@ commands:
 anti_dust:
   # 总开关：false = 不注册监听器，发射器行为退回原版
   enabled: true
+  # 箱子商店兼容（v1.6）：容器上挂着告示牌、且服务器确实装了箱子商店插件
+  # （QuickShop-Hikari / ChestShop / ShopChest …）时，让出对该容器的
+  # 「只收农作物 / 漏斗禁入」限制——否则挂在发射器上的商店会被我们拦死，
+  # 表现为「商店突然不能用了」，而服主很难联想到辐射插件。
+  # 让出的只是物品流动，**合成本身不受影响**（结构成立时木棍右键铁砧照样出品）。
+  # 没装商店插件 → 本键无效果（完全旁路）；装了但容器没挂牌 → 限制照常（不能白拿豁免）。
+  # 代价：signless 模式的 QuickShop 商店仍会被拦；给自己的发射器插块牌子也能绕过限制。
+  skip-shop-containers: true
   # 同一玩家两次服药的冷却秒数（校验 ≥ 0；0 = 无冷却）
   # 注意：本插件不写原版 USE_COOLDOWN 组件，否则会与食物/药水共用全局冷却标签
   cooldown-seconds: 20
@@ -149,3 +157,28 @@ anti_dust:
       reduction: 15.0
       immune-seconds: 10
       items: [WHEAT, CARROT, POTATO, BEETROOT, KELP, DRIED_KELP, BAMBOO, CACTUS]
+
+# =====================================================================
+# 登录宽限门（v1.6 新增）
+# =====================================================================
+# 装登录插件（AuthMe / nLogin / LibreLogin / CatSeedLogin …）的服，
+# 玩家「已连上但还没输密码」期间不能移动、不能交互——如果这期间辐射照常结算，
+# 玩家会在打字时被日晒晒死，且死亡提示看起来完全是本插件的锅。
+# 这一段让「登录未完成」期间整轮冻结：不掉血、不累积腐蚀（与 exempt 豁免同效）。
+#
+# 判定分两条互补的路径：
+#   1) API 探测（精确）：检测到 AuthMe v3 API（AuthMe 本体，或 nLogin 的 AuthMe-API
+#      兼容层）时，直接问 isAuthenticated(player)，未登录就持续冻结；
+#   2) 时间宽限（兜底）：其它登录插件没有公开 API，只按 join 后的头 N 秒冻结。
+# 若名单里一个登录插件都没装，本段整体旁路（不改变原版手感）。
+login_gate:
+  # 总开关：false = 完全不冻结（退回 v1.5 行为）
+  enabled: true
+  # 认可的登录插件名（Bukkit 插件名，大小写不敏感）。
+  # 名单内一个都没装 → 整段旁路；装了就至少启用时间宽限。
+  plugins: [AuthMe, nLogin, LibreLogin, FastLogin, CatSeedLogin, JiaLiao, CMILogin]
+  # 时间宽限（秒）：join 后多少秒内视为「可能还在输密码」。0 = 不做时间宽限。
+  grace-seconds: 20
+  # 冻结上限（秒）：API 明确回答「未登录」时最多冻结多久，必须 >= grace-seconds。
+  # 这个上限是防「探测结果永久为 false 导致玩家永久免疫辐射」的兜底——核玩法不能被悄悄关掉。
+  max-pending-seconds: 300

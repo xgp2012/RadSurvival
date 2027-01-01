@@ -83,6 +83,11 @@ public final class RadiationTask implements Runnable {
         SKIPPED_GAME_MODE,
         /** 持有 radsurvival.exempt → 不结算不累积（§3）。 */
         SKIPPED_EXEMPT,
+        /**
+         * 登录插件尚未完成验证（v1.6 {@link com.ft.radsurvival.compat.LoginGate}）：
+         * 玩家还在输密码/过二步验证，整轮冻结，且不累积腐蚀。
+         */
+        SKIPPED_LOGIN_PENDING,
         /** require-on-ground=true 且玩家不在地上 → 跳过（§1.3）。 */
         SKIPPED_NOT_ON_GROUND,
         /** 抗尘埃药免疫窗口内（v1.2；旧口径「盔甲减免 ≥1.0 完全免疫」已随护甲削弱移除）。 */
@@ -103,6 +108,7 @@ public final class RadiationTask implements Runnable {
                 case SKIPPED_CREATIVE_SPECTATOR -> "创造/旁观模式无条件免疫（§1.3）";
                 case SKIPPED_GAME_MODE -> "游戏模式不在 damage-game-modes，不结算（§1.3）";
                 case SKIPPED_EXEMPT -> "持有 radsurvival.exempt 豁免：不结算、不累积";
+                case SKIPPED_LOGIN_PENDING -> "登录插件尚未验证通过（或仍在加入宽限窗口）：整轮冻结";
                 case SKIPPED_NOT_ON_GROUND -> "require-on-ground=true 且玩家未着地：跳过（§1.3）";
                 case IMMUNE -> "抗尘埃药免疫窗口内：不掉血、不发事件（v1.2）";
                 case COVERED -> "非露天（遮蔽或豁免维度）：不受伤，腐蚀走恢复分支";
@@ -424,6 +430,14 @@ public final class RadiationTask implements Runnable {
         // ③ 豁免玩家（§3 权限）
         if (player.hasPermission(PERMISSION_EXEMPT)) {
             return RoundResult.SKIPPED_EXEMPT;
+        }
+        // ③.5 登录宽限（v1.6）：登录插件未验证通过 → 冻结。
+        //     放在着地判定之前：这段时间玩家通常被登录插件锁住移动，着地/露天都无意义，
+        //     而且「未登录」的结论比任何环境判定都更早、更确定。
+        //     取 gate 时判空：单元测试里的插件实例没有装配登录门（null = 不冻结）。
+        com.ft.radsurvival.compat.LoginGate gate = plugin.loginGate();
+        if (gate != null && gate.isPending(player)) {
+            return RoundResult.SKIPPED_LOGIN_PENDING;
         }
         // ④ 着地口径（§1.3）
         if (config.requireOnGround() && !player.isOnGround()) {

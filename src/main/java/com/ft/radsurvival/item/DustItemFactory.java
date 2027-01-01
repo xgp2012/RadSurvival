@@ -1,5 +1,6 @@
 package com.ft.radsurvival.item;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -10,8 +11,10 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.Sound;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
@@ -67,6 +70,10 @@ public final class DustItemFactory {
      * 方便服主用资源包按 1 个固定数值替换贴图（不占用原版模型）。
      */
     public static final int CUSTOM_MODEL_DATA = 7101;
+
+    /** 喝药音效的降级 WARNING 只打一次（每瓶药都打会把日志刷爆）。 */
+    private static final java.util.concurrent.atomic.AtomicBoolean SOUND_FAILED_WARNED =
+            new java.util.concurrent.atomic.AtomicBoolean();
 
     private final PluginConfig pluginConfig;
 
@@ -128,12 +135,12 @@ public final class DustItemFactory {
         //    · CONSUMABLE：交出「喝」的动作（动画/音效/扣物品），效果由监听器结算
         //    · ENCHANTMENT_GLINT_OVERRIDE：微光，让它在物品栏里一眼可辨
         stack.setData(DataComponentTypes.MAX_STACK_SIZE, 8);
-        stack.setData(DataComponentTypes.CONSUMABLE, Consumable.consumable()
+        Consumable.Builder consumable = Consumable.consumable()
                 .consumeSeconds(1.6f)
                 .animation(ItemUseAnimation.DRINK)
-                .sound(Key.key("minecraft:entity.generic.drink"))
-                .hasConsumeParticles(false) // 效果结算时由监听器自绘 INSTANT_EFFECT，避免粒子重复
-                .build());
+                .hasConsumeParticles(false); // 效果结算时由监听器自绘 INSTANT_EFFECT，避免粒子重复
+        applyConsumeSound(consumable, "entity.generic.drink");
+        stack.setData(DataComponentTypes.CONSUMABLE, consumable.build());
         stack.setData(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true);
         return stack;
     }
@@ -141,6 +148,59 @@ public final class DustItemFactory {
     /** 便捷：单瓶。 */
     public ItemStack create(DustLevel level) {
         return create(level, 1);
+    }
+
+    // ------------------------------------------------------------------ 跨版本音效
+
+    /**
+     * 给「喝」这个动作挂上音效。**这是全项目唯一一处因 26.4 签名变更而必须反射的地方。**
+     *
+     * <p>1.21.11 ~ 26.3 是 {@code Consumable.Builder#sound(Key)}，26.4 起改成
+     * {@code sound(Sound)}——同名方法、不同类型，<b>不存在</b>能同时编译通过的写法
+     * （用 {@code Key} 编不过 26.4，用 {@code Sound} 编不过 1.21.11）。所以这里按签名探测，
+     * 两条分支都是真实可达的：老服走 Key，26.4+ 走 Sound，均由真机冒烟覆盖
+     * （ACCEPTANCE §O.2 / §P.2）。</p>
+     *
+     * <p>刻意<b>只反射「调哪个签名」，不反射「造参数」</b>：{@link Sound} 与 {@link Key}
+     * 在两个版本里都存在（{@code Sound} 在 1.21.11 是枚举、26.4 是接口，二进制名相同），
+     * 所以参数仍是编译期类型安全的。</p>
+     *
+     * <p>两个签名都调不到时只丢音效、不丢物品——宁可喝药没声音，也不能让整瓶药创建失败。
+     * 但「静默降级」会让未来某次 API 变更永远发现不了，所以首次失败打一条 WARNING，
+     * 之后不再刷屏（{@link #SOUND_FAILED_WARNED}）。这条 WARNING 同时是本类降级路径的
+     * 可观测信号：真机上没看到它就说明某一分支确实命中了。</p>
+     *
+     * @param builder  {@code Consumable.consumable()} 返回的构建器
+     * @param soundKey 不含命名空间的声音键，如 {@code entity.generic.drink}
+     */
+    private static void applyConsumeSound(Consumable.Builder builder, String soundKey) {
+        if (trySound(builder, Key.class, Key.key("minecraft:" + soundKey))) {
+            return;
+        }
+        // 参数类型在两端都存在，但这行只在 26.4+ 真正被用到；放这里是为了延迟求值。
+        if (trySound(builder, Sound.class, Sound.valueOf("ENTITY_GENERIC_DRINK"))) {
+            return;
+        }
+        if (SOUND_FAILED_WARNED.compareAndSet(false, true)) {
+            Bukkit.getLogger().warning("[RadSurvival] 喝药音效未能写入（Consumable.Builder#sound 的签名又一次变化），"
+                    + "已降级为原版默认音效；药水功能不受影响，请把本条日志反馈给作者");
+        }
+    }
+
+    /**
+     * 用指定参数类型尝试调用 {@code Consumable.Builder#sound}。
+     *
+     * @return 该版本的 {@code sound} 是否就是这一种签名，且调用成功
+     */
+    private static boolean trySound(Consumable.Builder builder, Class<?> soundType, Object sound) {
+        try {
+            Consumable.Builder.class.getMethod("sound", soundType).invoke(builder, sound);
+            return true;
+        } catch (NoSuchMethodException e) {
+            return false; // 该版本不是这个签名 → 交给下一种
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return false; // 签名在但调用失败：同样降级，不阻断物品创建
+        }
     }
 
     // ------------------------------------------------------------------ 识别

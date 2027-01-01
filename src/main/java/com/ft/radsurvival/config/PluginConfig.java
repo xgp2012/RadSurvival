@@ -175,7 +175,13 @@ public final class PluginConfig {
                                  int cooldownSeconds,
                                  List<String> cures,
                                  String hudImmuneMark,
-                                 List<DustLevel> levels) {
+                                 List<DustLevel> levels,
+                                 /**
+                                  * v1.6：容器上挂着商店牌子（且服务器装了箱子商店插件）时，
+                                  * 让出对该容器的物品流动限制——见 {@code compat/ShopGuard}。
+                                  * false = 任何情况都按制药台限制（旧行为）。
+                                  */
+                                 boolean skipShopContainers) {
 
         /** 某物品命中的档位（无匹配返回 null）。 */
         public DustLevel levelFor(String materialName) {
@@ -248,6 +254,36 @@ public final class PluginConfig {
     }
 
     /**
+     * 登录宽限门配置（v1.6，{@code login_gate} 节）。
+     *
+     * <p>存在意义见 {@link com.ft.radsurvival.compat.LoginGate}：装了登录插件（AuthMe / nLogin /
+     * LibreLogin …）的服，玩家「已连接、未登录」期间不该被日晒晒死。</p>
+     *
+     * @param enabled           总开关；false = 完全不冻结（退回 v1.5 行为）
+     * @param plugins           认可的登录插件名（Bukkit 插件名，大小写不敏感）；
+     *                          名单内一个都没装 → 本门整体旁路
+     * @param graceSeconds      时间宽限：加入后多少秒内视为「可能还在输密码」（≥ 0）
+     * @param maxPendingSeconds 冻结上限：API 明确回答「未登录」时最多冻结多少秒（≥ graceSeconds）
+     *                          上限存在的唯一理由是防止「探测结果永久为 false」让玩家永久免疫
+     */
+    public record LoginGateConfig(boolean enabled,
+                                  Set<String> plugins,
+                                  int graceSeconds,
+                                  int maxPendingSeconds) {
+
+        /** 默认认可的登录插件名单（覆盖国内外最主流的一批）。 */
+        public static final Set<String> DEFAULT_PLUGINS =
+                Collections.unmodifiableSet(new TreeSet<>(List.of(
+                        "AuthMe", "nLogin", "LibreLogin", "FastLogin",
+                        "CatSeedLogin", "JiaLiao", "CMILogin")));
+
+        /** 默认配置（插件缺席时 {@link LoginGate#describe()} 等仍要有个可读的值）。 */
+        public static LoginGateConfig fallback() {
+            return new LoginGateConfig(true, DEFAULT_PLUGINS, 20, 300);
+        }
+    }
+
+    /**
      * 加载结果：成功则 config 非 null 且 errors 为空；
      * 失败则 config 为 null 且 errors 为全部校验/解析错误明细（供 SEVERE 日志与 reload 回报）。
      */
@@ -282,13 +318,15 @@ public final class PluginConfig {
     private final FeedbackConfig feedback;
     private final CommandsConfig commands;
     private final AntiDustConfig antiDust;
+    /** v1.6：登录宽限门（{@link LoginGateConfig}）。 */
+    private final LoginGateConfig loginGate;
 
     private PluginConfig(Set<String> enabledWorlds, Set<World.Environment> dimensions, int tickInterval,
                          double baseDamage, Set<GameMode> damageGameModes, boolean requireOnGround,
                          double nightMultiplier, boolean smoothTransition, boolean transparentCover,
                          boolean asyncExposureScan,
                          ArmorConfig armor, CorrosionConfig corrosion, FeedbackConfig feedback,
-                         CommandsConfig commands, AntiDustConfig antiDust) {
+                         CommandsConfig commands, AntiDustConfig antiDust, LoginGateConfig loginGate) {
         this.enabledWorlds = enabledWorlds;
         this.dimensions = dimensions;
         this.tickInterval = tickInterval;
@@ -304,6 +342,7 @@ public final class PluginConfig {
         this.feedback = feedback;
         this.commands = commands;
         this.antiDust = antiDust;
+        this.loginGate = loginGate;
     }
 
     // ----------------------------------------------------------------- loaders
@@ -404,6 +443,11 @@ public final class PluginConfig {
     /** 抗尘埃药配置（v1.2 新增）。 */
     public AntiDustConfig antiDust() {
         return antiDust;
+    }
+
+    /** 登录宽限门配置（v1.6 新增）。 */
+    public LoginGateConfig loginGate() {
+        return loginGate;
     }
 
     // -------------------------------------------------------- parse & validate
@@ -550,12 +594,15 @@ public final class PluginConfig {
         // anti_dust（v1.2）
         AntiDustConfig antiDust = readAntiDust(root.node("anti_dust"), errors);
 
+        // login_gate（v1.6）
+        LoginGateConfig loginGate = readLoginGate(root.node("login_gate"), errors);
+
         if (!errors.isEmpty()) {
             return new LoadResult(null, List.copyOf(errors));
         }
         PluginConfig cfg = new PluginConfig(worlds, dims, tickInterval, baseDamage, gameModes, requireOnGround,
                 nightMultiplier, smoothTransition, transparentCover, asyncExposureScan, armor, corrosion, feedback,
-                new CommandsConfig(reloadPermission), antiDust);
+                new CommandsConfig(reloadPermission), antiDust, loginGate);
         return new LoadResult(cfg, List.of());
     }
 
@@ -651,6 +698,7 @@ public final class PluginConfig {
             return DEFAULT_ANTI_DUST;
         }
         boolean enabled = requireBool(node.node("enabled"), true, "anti_dust.enabled", errors);
+        boolean skipShop = requireBool(node.node("skip-shop-containers"), true, "anti_dust.skip-shop-containers", errors);
         int cooldown = requireInt(node.node("cooldown-seconds"), 20, "anti_dust.cooldown-seconds", errors);
         if (cooldown < 0) {
             errors.add("anti_dust.cooldown-seconds=" + cooldown + " 非法：冷却秒数必须 ≥ 0（0 = 无冷却）");
@@ -702,7 +750,7 @@ public final class PluginConfig {
         ConfigurationNode levelsNode = node.node("levels");
         if (levelsNode.virtual()) {
             return new AntiDustConfig(enabled, Math.max(0, cooldown), List.copyOf(cures),
-                    mark.isBlank() ? "◆抗尘" : mark, DEFAULT_ANTI_DUST.levels());
+                    mark.isBlank() ? "◆抗尘" : mark, DEFAULT_ANTI_DUST.levels(), skipShop);
         }
         for (Map.Entry<Object, ? extends ConfigurationNode> entry : levelsNode.childrenMap().entrySet()) {
             String id = String.valueOf(entry.getKey()).trim();
@@ -749,7 +797,7 @@ public final class PluginConfig {
             errors.add("anti_dust.levels 不能为空：至少配置一个档位，否则抗尘埃药无法制作");
         }
         return new AntiDustConfig(enabled, Math.max(0, cooldown), List.copyOf(cures),
-                mark.isBlank() ? "◆抗尘" : mark, List.copyOf(levels));
+                mark.isBlank() ? "◆抗尘" : mark, List.copyOf(levels), skipShop);
     }
 
     /** #RRGGBB 十六进制颜色（校验用）。 */
@@ -794,7 +842,8 @@ public final class PluginConfig {
                                     "BROWN_MUSHROOM", "RED_MUSHROOM")),
                     new DustLevel("crude", "粗制抗尘埃药", "#9AA35A", 15.0, 10,
                             List.of("WHEAT", "CARROT", "POTATO", "BEETROOT", "KELP", "DRIED_KELP",
-                                    "BAMBOO", "CACTUS"))));
+                                    "BAMBOO", "CACTUS"))),
+            true);
 
     /** feedback.protocol-lib 校验（M3 新键）：auto | true | false，缺省 AUTO（§1.5/§5.2）。 */
     private static ProtocolLibMode readProtocolLibMode(ConfigurationNode node, List<String> errors) {
@@ -981,6 +1030,59 @@ public final class PluginConfig {
             return def;
         }
         return raw.toString().trim();
+    }
+
+    // ------------------------------------------------------------------ v1.6 登录宽限门
+
+    /**
+     * 读取 {@code login_gate} 段（v1.6）。
+     *
+     * <p>缺省整套走 {@link LoginGateConfig#fallback()}——老配置文件升级后不必手写这一段，
+     * 但「装了登录插件却仍被晒死」的体验问题会立刻消失（默认开启）。
+     * 显式写了则逐键校验，与其他段同一口径（禁止无校验键）。</p>
+     */
+    private static LoginGateConfig readLoginGate(ConfigurationNode node, List<String> errors) {
+        if (node.virtual()) {
+            return LoginGateConfig.fallback();
+        }
+        LoginGateConfig def = LoginGateConfig.fallback();
+        boolean enabled = requireBool(node.node("enabled"), def.enabled(), "login_gate.enabled", errors);
+
+        Set<String> plugins = new TreeSet<>();
+        ConfigurationNode pluginsNode = node.node("plugins");
+        if (!pluginsNode.virtual()) {
+            for (Object raw : readScalarList(pluginsNode, "login_gate.plugins", errors)) {
+                String name = String.valueOf(raw).trim();
+                if (name.isEmpty()) {
+                    errors.add("login_gate.plugins 含空项：请写 Bukkit 插件名（如 AuthMe / nLogin），"
+                            + "留空数组表示「不识别任何登录插件」");
+                    continue;
+                }
+                plugins.add(name);
+            }
+        } else {
+            plugins.addAll(def.plugins());
+        }
+
+        int grace = requireInt(node.node("grace-seconds"), def.graceSeconds(),
+                "login_gate.grace-seconds", errors);
+        if (grace < 0) {
+            errors.add("login_gate.grace-seconds=" + grace + " 非法：必须 ≥ 0（0 = 不做时间宽限）");
+        }
+        int maxPending = requireInt(node.node("max-pending-seconds"), def.maxPendingSeconds(),
+                "login_gate.max-pending-seconds", errors);
+        if (maxPending < 0) {
+            errors.add("login_gate.max-pending-seconds=" + maxPending + " 非法：必须 ≥ 0");
+        }
+        if (maxPending < grace) {
+            // 这不是「哪个更大」的美学问题：上限小于宽限时，时间宽限根本走不到自己的秒数，
+            // 服主会在日志里看到「宽限 20s 上限 10s」这种自相矛盾的组合却没有任何提示。
+            errors.add("login_gate.max-pending-seconds=" + maxPending
+                    + " 必须 ≥ login_gate.grace-seconds=" + grace
+                    + "：上限是「API 明确判未登录」时的最长冻结时间，不能比时间宽限还短");
+        }
+        return new LoginGateConfig(enabled, Collections.unmodifiableSet(plugins),
+                Math.max(0, grace), Math.max(0, maxPending));
     }
 
     /** 去掉多余小数尾零的可读数字格式（用于错误信息；非有限值原样输出，绝不抛异常）。 */

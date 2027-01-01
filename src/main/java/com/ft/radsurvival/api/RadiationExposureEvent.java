@@ -6,6 +6,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
+import net.kyori.adventure.key.Key;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Cancellable;
@@ -261,9 +262,35 @@ public final class RadiationExposureEvent extends Event implements Cancellable, 
             return entries.isEmpty();
         }
 
+        /**
+         * {@code PersistentDataContainerView#getSize()}：1.21.9 起才有（javap 核实：
+         * 1.21.8 的接口有 isEmpty、无 getSize）。
+         *
+         * <p><b>v1.6 起可以写 {@code @Override}</b>：编译基线抬到 1.21.11，该成员已在
+         * 基线接口里；这也顺带让「一旦基线被降回去」变成编译期错误，而不是悄悄失去覆盖。</p>
+         */
         @Override
         public int getSize() {
             return entries.size();
+        }
+
+        /**
+         * 26.3 才在 {@code PersistentDataContainerView} 里新增的抽象方法
+         * （javap 核实：1.21.11 没有它，26.3 有）。
+         *
+         * <p>同上：<b>不能</b>写 {@code @Override}——按 1.21.11 基线编译会报「不会覆盖超类型」，
+         * 因为那时的接口里还没有这个方法。保留普通 public 方法即可：在 26.3 上它天然满足
+         * 接口的抽象方法要求（前向校验 {@code -Platest-api} 就是在盯这条），
+         * 在旧端只是多一个成员。返回该键的持久化类型；未知键返回 {@code null}（与「无此键」同义）。</p>
+         */
+        public PersistentDataType<?, ?> getPrimitiveStorageType(Key key) {
+            for (Map.Entry<NamespacedKey, Entry> e : entries.entrySet()) {
+                NamespacedKey k = e.getKey();
+                if (k.getNamespace().equals(key.namespace()) && k.getKey().equals(key.value())) {
+                    return e.getValue().type();
+                }
+            }
+            return null;
         }
 
         @Override

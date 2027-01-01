@@ -14,6 +14,7 @@ import com.ft.radsurvival.config.PluginConfig;
 import com.ft.radsurvival.core.DamageApplier;
 import com.ft.radsurvival.core.RadiationServices;
 import com.ft.radsurvival.core.ServerBrand;
+import com.ft.radsurvival.core.ServerVersionSupport;
 import com.ft.radsurvival.feedback.FeedbackService;
 import com.ft.radsurvival.item.DustCraftGui;
 import com.ft.radsurvival.item.DustItemFactory;
@@ -94,6 +95,23 @@ public class RadSurvivalPlugin extends JavaPlugin {
      */
     private volatile ServerBrand.Detection brand;
 
+    /**
+     * v1.5：服务端版本判定结论（{@link ServerVersionSupport}）。
+     *
+     * <p>存成字段而不是只打日志：{@code /rad status} 要能复述「跑在哪个版本上、
+     * 是否在已验证区间内」——排障时管理员贴的那一行必须与启动日志同源。</p>
+     */
+    private volatile ServerVersionSupport.Assessment serverVersion;
+
+    /**
+     * v1.6：登录宽限门（AuthMe / nLogin 等登录插件未验证通过期间冻结结算）。
+     *
+     * <p>随 onEnable 装配、reload 重建（名单/宽限秒数都来自配置）；玩家 join/quit 由
+     * {@link PlayerSessionListener} 转交，结算侧由 {@code RadiationTask} 每轮查询。
+     * 未启用/构造失败时为 null —— 结算链对 null 的处理是「不冻结」，与 v1.5 行为一致。</p>
+     */
+    private volatile com.ft.radsurvival.compat.LoginGate loginGate;
+
     @Override
     public void onEnable() {
         // —— plan.md §7 服务端品牌自适应 Profile（v1.4）：识别 + 防御，不做按品牌调参。
@@ -102,6 +120,13 @@ public class RadSurvivalPlugin extends JavaPlugin {
         if (!guardServerBrand()) {
             return;
         }
+
+        // —— 支持区间自述（1.21.11 ~ 26.4.1）：只记录 + 告警，不拒绝。
+        //     下端由 plugin.yml 的 api-version: '1.21.11' 在加载阶段拦（我们连类都还没加载，
+        //     中文提示不可能输出——Folia 死代码教训）；这里负责「跑起来之后说清楚自己在哪」。
+        //     放在 guardServerBrand 之后：品牌判定决定「能不能跑」，版本判定只描述「跑在哪」，
+        //     顺序反了会在 Folia 上先打一条无意义的版本行。
+        reportServerVersion();
 
         // 首次运行：把 jar 内默认 config.yml 释放到插件数据文件夹
         saveDefaultConfig();
@@ -116,6 +141,10 @@ public class RadSurvivalPlugin extends JavaPlugin {
             return;
         }
         this.config = result.config();
+
+        // —— v1.6 登录宽限门：必须在服务/监听器之前装配（PlayerSessionListener 的 join
+        //    回调要能立刻查到它；否则玩家进服的第一轮结算就没被冻结）。
+        installLoginGate();
 
         PluginCommand rad = getCommand("rad");
         if (rad == null) {
@@ -179,6 +208,40 @@ public class RadSurvivalPlugin extends JavaPlugin {
     }
 
     /**
+     * v1.5：把「服务端自报版本 vs 支持区间」写进启动日志（{@link ServerVersionSupport}）。
+     *
+     * <p><b>为什么不在这里拒绝低版本</b>：低于 1.21.11 的服务端在<b>加载阶段</b>就被
+     * {@code plugin.yml} 的 {@code api-version} 拦掉了，本方法根本不会被执行——写一个
+     * 走不到的拒绝分支就是 v1.4 Folia 那个死代码的翻版（DEVELOPMENT §10.8.1）。
+     * 真正需要本方法的是<b>上端</b>：{@code api-version} 只设下限，26.4 之后的版本
+     * 一定会加载进来，此时一条 WARNING 比事后排查 NoSuchMethodError 便宜得多。</p>
+     *
+     * <p>取值口径：优先 {@code Bukkit.getMinecraftVersion()}（Paper 自 1.21 起提供，
+     * 1.21.11 的 paper-api 里已核实在册）；它抛 {@link Throwable}（含 {@code LinkageError}，
+     * 极端分支可能缺类）时退回解析 {@code Bukkit.getBukkitVersion()}，再不行就按「不可解析」
+     * 记录——绝不猜一个默认版本。</p>
+     */
+    private void reportServerVersion() {
+        String mcVersion = null;
+        try {
+            mcVersion = getServer().getMinecraftVersion();
+        } catch (RuntimeException | LinkageError e) {
+            try {
+                mcVersion = getServer().getBukkitVersion();
+            } catch (RuntimeException | LinkageError ignored) {
+                // 两个来源都不可用：按不可解析处理，不阻断启动
+            }
+        }
+        ServerVersionSupport.Assessment assessment = ServerVersionSupport.assess(mcVersion);
+        this.serverVersion = assessment;
+        getLogger().info("版本 · " + assessment.describe());
+        String warning = assessment.warning();
+        if (warning != null) {
+            getLogger().warning(warning);
+        }
+    }
+
+    /**
      * plan.md §7「服务端品牌自适应 Profile」的<b>防御分支</b>（v1.4）。
      *
      * <p>本期只做「识别 + 防御」，<b>不做按品牌调参</b>：§7.2 的边界表里，唯一随品牌变化的
@@ -215,7 +278,8 @@ public class RadSurvivalPlugin extends JavaPlugin {
         Logger log = getLogger();
         log.severe("检测到服务端 " + detection.describe() + "，本插件无法在此运行，已自动禁用。");
         log.severe("原因：" + detection.brand().refusalReason() + "。");
-        log.severe("请改用 Paper 1.21.11（或 Leaf / Purpur 等 Paper 分支）后重新挂载本插件。");
+        log.severe("请改用 Paper " + ServerVersionSupport.MIN + " – " + ServerVersionSupport.MAX
+                + "（或 Leaf / Purpur 等 Paper 分支）后重新挂载本插件。");
         getServer().getPluginManager().disablePlugin(this);
         return false;
     }
@@ -246,6 +310,10 @@ public class RadSurvivalPlugin extends JavaPlugin {
             this.antiDust = null;
             return;
         }
+        // v1.6：箱子商店兼容守卫——只在「装了商店插件 + 容器挂牌」时让出对该容器的
+        // 物品流动限制（避免把别人的商店当成制药台拦下来，见 compat/ShopGuard）。
+        com.ft.radsurvival.compat.ShopGuard guard = new com.ft.radsurvival.compat.ShopGuard(
+                this, cfg.antiDust().skipShopContainers());
         if (this.dustGui == null) {
             // 首次装配：注册进 HandlerList（此后 reload 复用同一实例，不重复注册）
             this.dustGui = new DustCraftGui(this, factory);
@@ -259,6 +327,11 @@ public class RadSurvivalPlugin extends JavaPlugin {
             //     「判定用新配置、产出用旧配置」，药水的 Lore/PDC 会与配置不符。
             this.antiDust.clearCooldowns();
             this.dustGui.rebind(factory);
+        }
+        this.dustGui.rebindShopGuard(guard);
+        if (guard.active()) {
+            getLogger().info("商店兼容 · 检测到 " + guard.detectedText()
+                    + "：挂牌容器不再施加「只收农作物」限制（anti_dust.skip-shop-containers）");
         }
         getLogger().info("抗尘埃药 · " + cfg.antiDust().levels().size() + " 个档位（"
                 + cfg.antiDust().levels().stream().map(PluginConfig.DustLevel::id)
@@ -369,6 +442,52 @@ public class RadSurvivalPlugin extends JavaPlugin {
     }
 
     /**
+     * v1.6：装配登录宽限门（{@link com.ft.radsurvival.compat.LoginGate}）。
+     *
+     * <p>每次 onEnable / reload 都新建：宽限秒数与插件名单来自配置，旧的必须丢弃（否则
+     * reload 改完配置还要重启才生效）。在线玩家不补登记——他们多半早已登录完成，
+     * 凭空造一个「刚加入」记录只会给他们白送几秒免疫（{@code LoginGate#isPending}
+     * 对「没有加入记录」的玩家返回 false，正是为此）。</p>
+     */
+    private void installLoginGate() {
+        com.ft.radsurvival.compat.LoginGate gate = null;
+        PluginConfig cfg = this.config;
+        if (cfg != null && cfg.loginGate().enabled()) {
+            try {
+                gate = new com.ft.radsurvival.compat.LoginGate(this);
+            } catch (Throwable t) {
+                // 探测第三方插件时出任何问题都不该影响核心（§5.2 软依赖口径）
+                getLogger().warning("登录宽限门装配失败（不影响核心结算）: " + t);
+            }
+        }
+        this.loginGate = gate;
+        if (gate != null) {
+            getLogger().info("登录宽限 · " + gate.describe());
+        }
+    }
+
+    /**
+     * v1.6：登录宽限门（AuthMe / nLogin 等登录插件未验证通过期间冻结结算）。
+     *
+     * @return 当前实例；未启用（配置关闭或插件未启用）时为 null，调用方按「不冻结」处理
+     */
+    public com.ft.radsurvival.compat.LoginGate loginGate() {
+        return loginGate;
+    }
+
+    /**
+     * 服务端版本判定结论（支持区间 1.21.11 – 26.4.1）。
+     *
+     * <p>与 {@link #brand()} 同样只在 onEnable 写入一次（版本在一次 JVM 生命周期内不变），
+     * 供 {@code /rad status} 复述——排障时管理员贴的那一行必须与启动日志同源。</p>
+     *
+     * @return 判定结论；未启用/识别前为 null
+     */
+    public ServerVersionSupport.Assessment serverVersion() {
+        return serverVersion;
+    }
+
+    /**
      * 服务容器替换钩子（MockBukkit 集成测试注入假露天解析器/假伤害执行器的装配入口，
      * §5.2 口径；生产代码不调用）。旧容器只取消任务，不负责冲刷——调用方自理。
      */
@@ -401,6 +520,10 @@ public class RadSurvivalPlugin extends JavaPlugin {
             return result.errors();
         }
         this.config = result.config();
+
+        // v1.6：登录宽限门按新配置重建（名单/宽限秒数变化必须立即生效）。
+        //      放在拆反馈层之前：它不持有任务/会话，重建成本只是一次插件名探测。
+        installLoginGate();
 
         // —— M3：先拆旧反馈层（取消 HUD 任务、移除全部玩家 BossBar、清 actionbar——
         //    reload 不泄漏的口径；旧实例残留在 HandlerList 的事件处理由

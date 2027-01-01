@@ -2,7 +2,17 @@
 name: RadSurvival
 version: ${project.version}
 main: com.ft.radsurvival.RadSurvivalPlugin
-api-version: '1.21'
+# api-version 表达的是**支持区间的下端**，不是「编译时用了哪个 paper-api」。
+#   - 写 1.21.11：低于它的服务端会在**加载阶段**被服务端自己拒绝（英文提示
+#     "requires a newer version"）。这是唯一真正生效的下端防线——那一刻我们的类还没
+#     加载，中文提示不可能打印出来（v1.4 Folia 死代码教训，DEVELOPMENT §10.8.1）。
+#   - 不写 26.3：本字段只能表达下限。26.x 的年份式版本号仍按数值比较（26 > 1），
+#     故 1.21.11 ≤ 26.3 成立，26.3 会正常加载。
+#   - 支持区间的**上端**用本字段表达不了，由 core/ServerVersionSupport 在启动日志与
+#     /rad status 里自述；越界只告警、不拒绝（理由见该类注释）。
+# 改这个值必须同步三处：pom.xml 的 paper.api.version、ServerVersionSupport.MIN、
+# 以及 MockBukkit 的版本（它按 paper-api 版本对齐，见 pom.xml 注释）。
+api-version: '1.21.11'
 
 # Folia 支持声明（v1.4）。这里写 true 是为了「让拒绝提示真的能弹出来」：
 #   若省略此字段，Paper/Folia 在**插件加载阶段**（类都还没加载时）就直接拒绝，

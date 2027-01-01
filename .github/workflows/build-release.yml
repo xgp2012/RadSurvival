@@ -25,7 +25,7 @@ permissions:
   actions: read            # 统计"今天第几次构建"需要读 workflow run 列表
 
 env:
-  # 发布门禁：测试总数下限。当前实测 268 条；下限取 200 —— 既能兜住依赖升级带来的小幅波动，
+  # 发布门禁：主工程测试总数下限。当前实测 408 条；下限取 200 —— 既能兜住依赖升级带来的小幅波动，
   # 又能在 Surefire 静默跳过/部分测试类消失时炸掉发布（原下限 100 对"丢了一半测试"不设防）。
   MIN_TESTS: 200
   # fat jar 内 relocated 依赖条目下限：v1.2 实测 1259（见 ACCEPTANCE §J.1 / DEVELOPMENT §9）。
@@ -146,6 +146,49 @@ jobs:
           echo "::notice title=Test gate::${total} 条全绿（≥${MIN_TESTS}，无跳过）"
 
       # ------------------------------------------------------------------
+      # v1.6 新增：前向兼容编译守卫。
+      #
+      # 本插件用一个 jar 支持 1.21.11 – 26.4.1：产物按**下端**（1.21.11）编译，
+      # 保证在老服上不缺方法；这里用**上端**（26.4.1）的 paper-api 再编译一遍，
+      # 保证在新服上没被删接口。只编译、不打包、不跑测试。
+      #
+      # 为什么必须进 CI：这条守卫的全部价值在于「构建期发现版本漂移」。
+      # 只在本地偶尔跑一次等于没有——26.x 删掉一个方法时，没人会记得手动验证。
+      #
+      # 为什么用 JDK 25：26.x 的 API 类是 class 文件 v69，JDK 21 的 javac 读不了。
+      # 之后的打包步骤会切回 JDK 21 并重新 clean package，产物仍是基线编译。
+      # ------------------------------------------------------------------
+      - name: Set up JDK 25 (forward-compat guard only)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Forward-compat compile against 26.4.1 API
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Platest-api -DskipTests clean compile
+          echo "::notice title=Forward-compat gate::已通过 26.4.1 API 编译（26.x 未删除本插件使用的接口）"
+
+      - name: Restore JDK 21 and rebuild baseline artifact
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Rebuild baseline jar (Java 21 bytecode)
+        env:
+          REV: ${{ steps.naming.outputs.revision }}
+        run: |
+          set -euo pipefail
+          # latest-api 那一步 clean 掉了 target/，这里必须重新产出**基线**产物；
+          # 自检步骤检查的 target/RadSurvival.jar 就是这一个。
+          mvn -B -ntp clean package -DskipTests -Drevision="${REV}"
+          echo "::notice title=Rebuild::已按 1.21.11 基线重新产出 target/RadSurvival.jar"
+
+      # ------------------------------------------------------------------
       # fat jar 自检 = DEVELOPMENT §9 发布检查单第 2~4 项的自动化（此前靠人肉）：
       #   a) 内嵌 relocated 条目数 ≥ LIB_ENTRY_FLOOR；
       #   b) org/spongepowered/*、com/github/benmanes/* 原始路径**零泄漏**；
@@ -186,6 +229,37 @@ jobs:
             || { echo "::error::jar 内 config.yml 与 src/main/resources/config.yml 不一致（§9 检查单第 3 项）"; exit 1; }
           echo "::notice title=Self-check::fat jar 自包含/无泄漏/版本号/内嵌配置 五项检查通过"
 
+      # ------------------------------------------------------------------
+      # v1.7：更新器（独立 Maven 工程 updater/）。
+      #
+      # 它是**另一个插件**（plugin.yml 名字不同、不 shade 本体），所以不参与主工程的
+      # 门禁；这里单独构建、单独跑它自己的 39 条测试，然后一起进 release。
+      #
+      # 为什么必须进 CI：更新器是「用户唯一会手动安装的东西」——
+      # 它的 jar 一旦坏掉，用户连本体都装不上，等于整个插件不可安装。
+      # ------------------------------------------------------------------
+      - name: Build & test updater
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -f updater/pom.xml clean package
+          test -f updater/target/RadSurvivalUpdater.jar
+          # 更新器必须是自包含的：Gson 要被 shade 且重定位，不能指望服务端提供
+          unzip -l updater/target/RadSurvivalUpdater.jar | grep -q 'com/ft/radsurvival/updater/lib/gson/'
+          # 配置资源必须经过过滤：漏了 filtering 会把 ${project.version} 字面量打进 plugin.yml
+          # （真机日志会显示 RadSurvivalUpdater (${project.version})，v1.7 踩过）
+          if unzip -p updater/target/RadSurvivalUpdater.jar plugin.yml | grep -qF '${project.version}'; then
+            echo "::error::更新器 plugin.yml 含未替换的 \${project.version}，检查 updater/pom.xml 的 resources filtering"
+            exit 1
+          fi
+          # 测试门禁：防 Surefire 静默跳过（更新器的决策逻辑全靠这 39 条兜住）
+          UPD_TESTS=$(grep -h '^Tests run:' updater/target/surefire-reports/*.txt 2>/dev/null \
+            | awk -F'[ ,]+' '{t+=$3} END {print t+0}')
+          if [ "${UPD_TESTS}" -lt 30 ]; then
+            echo "::error::更新器测试数量异常（${UPD_TESTS} < 30），疑似静默跳过，拒绝发布"
+            exit 1
+          fi
+          echo "::notice title=Updater::RadSurvivalUpdater.jar 构建通过（Gson 已重定位内嵌，${UPD_TESTS} 条测试全绿）"
+
       - name: Rename artifact
         id: rename
         env:
@@ -196,6 +270,10 @@ jobs:
           cp target/RadSurvival.jar "out/${NAME}.jar"
           # 记录 SHA-256 便于使用者校验下载完整性
           (cd out && sha256sum "${NAME}.jar" > "${NAME}.jar.sha256")
+          # 更新器用固定文件名发布：它不是按日期版本化的，服主只需认识这一个名字；
+          # 同名的 .jar.sha256 让更新器自己也能被校验（人工核对用）。
+          cp updater/target/RadSurvivalUpdater.jar out/RadSurvivalUpdater.jar
+          (cd out && sha256sum RadSurvivalUpdater.jar > RadSurvivalUpdater.jar.sha256)
           ls -l out
 
       - name: Upload artifact
@@ -234,10 +312,19 @@ jobs:
           | 提交 | [\`${SHA7}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) |
           | 分支 | \`${GITHUB_REF_NAME}\` |
           | 测试 | **${TOTAL} 条全绿**（Failures / Errors / Skipped 均为 0，门禁下限 ${MIN_TESTS}） |
-          | 平台 | Paper 1.21.11 · Java 21 |
+          | 平台 | Paper **1.21.11 – 26.4.1** · Java 21 字节码（26.x 服需 JDK 25） |
           | 构建 | [运行日志](${RUN_URL}) |
 
           ### 安装
+          **两种装法，二选一**（不要同时装，否则会有两份本体）：
+          
+          **A. 只装更新器（推荐，以后不用再手动换 jar）**
+          1. 下载 \`RadSurvivalUpdater.jar\`
+          2. 放入服务端 \`plugins/\` 目录并重启
+          3. 约 5 秒后它会自己把本体下载/更新到 \`plugins/RadSurvival.jar\`，日志提示「重启后生效」
+          4. 再重启一次 → \`/rad status\` 验证装配；\`/radupdate status\` 看已装版本
+          
+          **B. 手动装本体**
           1. 下载 \`${NAME}.jar\`
           2. 放入服务端 \`plugins/\` 目录
           3. 重启服务器（首次会生成 \`plugins/RadSurvival/config.yml\`）
@@ -246,17 +333,22 @@ jobs:
           ### 校验下载完整性
           \`\`\`
           sha256sum -c ${NAME}.jar.sha256
+          sha256sum -c RadSurvivalUpdater.jar.sha256
           \`\`\`
           EOF
 
           if gh release view "$NAME" >/dev/null 2>&1; then
             echo "Release $NAME 已存在（同日重跑）——原位更新说明与产物"
             gh release edit "$NAME" --title "$NAME" --notes-file notes.md
-            gh release upload "$NAME" "out/${NAME}.jar" "out/${NAME}.jar.sha256" --clobber
+            gh release upload "$NAME" \
+              "out/${NAME}.jar" "out/${NAME}.jar.sha256" \
+              "out/RadSurvivalUpdater.jar" "out/RadSurvivalUpdater.jar.sha256" --clobber
           else
             gh release create "$NAME" \
               "out/${NAME}.jar#${NAME}.jar" \
               "out/${NAME}.jar.sha256#${NAME}.jar.sha256" \
+              "out/RadSurvivalUpdater.jar#RadSurvivalUpdater.jar" \
+              "out/RadSurvivalUpdater.jar.sha256#RadSurvivalUpdater.jar.sha256" \
               --title "$NAME" \
               --notes-file notes.md \
               --target "${GITHUB_SHA}"
